@@ -1,0 +1,11 @@
+.env
+.gradle/
+**/build/
+**/.pytest_cache/
+**/__pycache__/
+**/*.egg-info/
+**/*.py[cod]
+**/.venv/
+.idea/
+.vscode/
+*.iml

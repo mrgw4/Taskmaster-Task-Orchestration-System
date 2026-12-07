@@ -1,0 +1,454 @@
+# Technical Design Document
+## Distributed Job Orchestration Platform
+
+**Document status:** Draft  
+**Version:** 0.1  
+**Project status:** Initial repository setup  
+**Last updated:** 7 December 2026
+
+---
+
+## 1. Purpose
+
+This document describes the technical design of a distributed job orchestration platform.
+
+The platform will provide a central service through which applications can submit jobs for execution by independently running worker processes. Workers will advertise the types of jobs they can execute and the conditions under which they can accept them. The orchestrator will match submitted jobs to eligible workers, manage execution, and make completed results available to the requesting application.
+
+The initial implementation is intended to establish the repository structure, development environment, tooling and foundational project configuration. It is not expected to provide a functional orchestration system in its first commit.
+
+This document describes both the intended architecture and the scope of the initial implementation.
+
+## 2. Goals and Non-Goals
+
+### 2.1 Goals
+
+The project aims to:
+
+- Provide a reusable job orchestration service independent of the language used to implement individual workers.
+- Allow multiple independent workers to register and advertise their capabilities.
+- Match jobs to workers based on job type and declared requirements.
+- Support asynchronous job execution and later result retrieval.
+- Persist job state and results so that jobs can survive application and service restarts.
+- Track worker reliability and manage capability eligibility.
+- Provide a containerised development environment.
+- Demonstrate practical experience with distributed systems, backend development, database design, and multiple programming languages.
+
+### 2.2 Non-Goals
+
+The initial implementation will not attempt to:
+
+- Provide a graphical dashboard or frontend.
+- Support arbitrary executable code supplied by requesters.
+- Automatically inspect or verify worker hardware.
+- Guarantee exactly-once job execution.
+- Provide permanent storage for completed result payloads.
+- Implement a production-grade authentication and authorisation system.
+- Support unrestricted worker-to-worker communication.
+
+## 3. Technology Stack
+
+| Component | Technology | Purpose |
+|---|---|---|
+| Orchestrator | Java 25 LTS | Main application runtime |
+| Backend framework | Spring Boot | HTTP API and application infrastructure |
+| Build system | Gradle | Dependency and build management |
+| Initial worker | Python | Demonstrate language-independent worker protocol |
+| Database | Relational database; PostgreSQL proposed | Persistent system state |
+| Containerisation | Docker | Isolated service execution |
+| Local environment | Docker Compose | Coordinated development environment |
+| API documentation | OpenAPI | Requester-facing HTTP API |
+| Worker protocol | JSON over persistent connection; WebSocket proposed | Worker communication |
+
+The worker protocol must remain independent of the implementation language. Future workers should be able to implement the same protocol without requiring changes to the orchestrator.
+
+The exact database and worker transport implementations remain subject to confirmation.
+
+## 4. System Architecture
+
+### 4.1 Overview
+
+The platform consists of three primary components:
+
+1. **Conductor:** The central orchestration service.
+2. **Workers:** Independent processes responsible for executing jobs.
+3. **Database:** Persistent storage for job and worker information.
+
+Applications interact with the conductor rather than communicating directly with workers.
+
+Workers initiate connections to the conductor and advertise their capabilities. The conductor uses these connections to assign work and receive execution updates.
+
+### 4.2 Conductor
+
+The conductor is responsible for:
+
+- Exposing the application-facing HTTP API.
+- Accepting and validating job submissions.
+- Persisting job information.
+- Registering workers and recording their capabilities.
+- Matching jobs against eligible workers.
+- Managing worker capacity and job assignments.
+- Dispatching jobs to workers.
+- Tracking acknowledgements, progress, completion and failure.
+- Applying retry policies.
+- Managing worker reliability and capability eligibility.
+- Retaining completed results according to the configured retention policy.
+- Providing job status and result retrieval.
+
+The conductor owns orchestration decisions. It does not implement the actual work performed by job handlers.
+
+### 4.3 Workers
+
+Workers are independent execution environments that connect to the conductor.
+
+A worker is responsible for:
+
+- Establishing and maintaining its connection to the conductor.
+- Authenticating and registering itself.
+- Advertising supported job types and acceptance criteria.
+- Reporting its available execution capacity.
+- Receiving assigned jobs.
+- Executing the appropriate handler.
+- Reporting acknowledgements, progress, completion and failures.
+- Reporting connection and execution problems where possible.
+
+The initial worker implementation will use Python.
+
+The worker runtime will manage communication and job lifecycle integration. Individual job handlers will implement the actual task-specific functionality.
+
+### 4.4 Worker Capabilities
+
+Workers advertise the job types they can perform and the conditions under which they accept those jobs.
+
+For example:
+
+```json
+{
+  "capabilities": {
+    "process_csv": {
+      "requirements": {
+        "file": {
+          "types": ["csv"],
+          "max_size_mb": 100
+        }
+      }
+    },
+    "resize_image": {}
+  },
+  "capacity": 3
+}
+```
+
+This is an illustrative registration structure, not a final protocol contract.
+
+The conductor trusts the worker's advertised capabilities. It does not independently inspect the worker's hardware or verify its claims.
+
+Job requirements are evaluated against the worker's advertised acceptance criteria. Multiple workers may advertise the same job type while accepting different inputs or constraints.
+
+Worker-advertised capabilities must remain distinct from conductor-managed eligibility. The conductor may suspend a particular worker's ability to receive a job type without changing the worker's original registration.
+
+### 4.5 Database
+
+The database is responsible for durable system state.
+
+It will store information such as:
+
+- Job definitions and submitted payloads.
+- Job status and lifecycle timestamps.
+- Execution attempts and failure information.
+- Completed result payloads and their expiry information.
+- Worker registrations.
+- Advertised worker capabilities.
+- Worker capability eligibility and suspension records.
+- Relevant job and worker event history.
+
+Live connections and currently available worker slots are runtime state rather than durable database state. They must be reconstructed or refreshed when workers reconnect.
+
+Database transactions will be important for operations involving job assignment and capacity reservation, preventing multiple workers from being assigned the same available job.
+
+## 5. Communication Design
+
+### 5.1 Requester-to-Conductor Communication
+
+Applications communicate with the conductor through a fixed HTTP API.
+
+The initial API will support:
+
+- Submitting jobs.
+- Checking job status.
+- Retrieving completed results.
+- Receiving relevant job updates or completion notifications.
+
+A job submission returns a unique job identifier rather than requiring the requester to remain connected until execution finishes.
+
+Example:
+
+```http
+POST /api/jobs
+```
+
+Example response:
+
+```json
+{
+  "job_id": "job-123",
+  "status": "queued"
+}
+```
+
+The requester can subsequently use the returned identifier to check the job's status and retrieve its result when available.
+
+### 5.2 Conductor-to-Worker Communication
+
+Worker communication will use a push-based model.
+
+Workers establish outbound persistent connections to the conductor. The conductor dispatches assignments through these connections rather than requiring workers to poll for work.
+
+WebSocket is the proposed transport.
+
+The protocol will use structured messages for:
+
+- Worker registration.
+- Capability updates.
+- Job assignments.
+- Assignment acknowledgements.
+- Progress updates.
+- Job completion.
+- Job failure.
+- Heartbeats and connection management.
+
+The protocol must be documented independently of the Python implementation.
+
+## 6. Job Lifecycle
+
+The intended high-level lifecycle is:
+
+1. A requester submits a job.
+2. The conductor validates the submission.
+3. The conductor persists the job.
+4. The conductor returns a job identifier.
+5. The scheduler finds an eligible worker.
+6. The conductor reserves worker capacity and dispatches the job.
+7. The worker acknowledges the assignment.
+8. The worker executes the requested handler.
+9. The worker reports progress and eventually completion or failure.
+10. The conductor records the final outcome.
+11. The requester receives a completion notification and can retrieve the result.
+
+Jobs must remain identifiable after completion, including after their result payload has expired.
+
+The precise state machine and permitted transitions will be defined in the job lifecycle specification.
+
+## 7. Persistence and Result Retention
+
+### 7.1 Persistent Jobs
+
+Job records will be persisted so that the conductor can recover job state after a restart.
+
+The requester does not need to remain connected while a job is executing. It can reconnect later and retrieve the current status or completed result.
+
+The system must account for interrupted assignments and uncertain execution outcomes during recovery.
+
+### 7.2 Result Retention
+
+Completed results will be stored temporarily rather than retained indefinitely.
+
+Every completed result will have a fixed expiry time calculated from its completion time.
+
+The intended policy is:
+
+- A result is stored when a worker reports successful completion.
+- The conductor attempts to deliver the result to the requester.
+- The requester can retrieve the result through a status check while it remains available.
+- Successful initial delivery does not remove the result immediately.
+- A result remains available for approximately one minute after completion.
+- Failed delivery does not extend the result's expiry.
+- Retrieving a result does not reset its expiry.
+- Expired result payloads are deleted regardless of whether they have been collected.
+
+The job record itself remains after the result payload is removed.
+
+The system should distinguish between a job being completed and its result still being available.
+
+### 7.3 Cleanup
+
+A background cleanup process will identify and delete expired result payloads.
+
+The cleanup process must not delete the associated job history or final job status.
+
+## 8. Reliability and Failure Handling
+
+The system must account for failures across the conductor, workers and database.
+
+### 8.1 Execution Guarantees
+
+The platform will initially provide at-least-once execution semantics.
+
+A worker may execute a job even if the conductor does not successfully record its completion. In such cases, the job may be reassigned and executed again.
+
+Exactly-once execution cannot be guaranteed through database persistence alone.
+
+Handlers should therefore be designed to tolerate duplicate execution where practical.
+
+### 8.2 Job Failures
+
+Job failures and worker reliability failures must be treated separately.
+
+A job may fail because of invalid input, an external dependency, or an expected handler error. These failures should affect the job's outcome and retry policy, not automatically damage the worker's reliability record.
+
+Unexpected worker crashes, invalid protocol behaviour and repeated execution timeouts may indicate worker reliability problems.
+
+The conductor should track reliability per worker and job type, allowing an individual capability to be suspended without globally banning the worker.
+
+### 8.3 Restart Recovery
+
+The conductor must be able to identify jobs that were interrupted by a restart.
+
+It must distinguish between jobs that were never dispatched, jobs that were dispatched but not acknowledged, and jobs that may have been executing.
+
+Recovery policies and assignment lease behaviour will be defined in a subsequent implementation specification.
+
+## 9. Initial Repository Structure
+
+The initial repository will be a monorepo containing the conductor, worker implementations, shared protocol documentation and project documentation.
+
+Proposed structure:
+
+```text
+job-orchestrator/
+├── conductor/
+│   ├── src/
+│   │   ├── main/
+│   │   │   ├── java/
+│   │   │   └── resources/
+│   │   └── test/
+│   │       └── java/
+│   ├── build.gradle
+│   └── settings.gradle
+│
+├── workers/
+│   └── python/
+│       ├── src/
+│       │   └── worker/
+│       ├── tests/
+│       ├── pyproject.toml
+│       └── Dockerfile
+│
+├── shared/
+│   └── protocols/
+│       └── README.md
+│
+├── docs/
+│   ├── TDD.md
+│   ├── ARCHITECTURE.md
+│   ├── API_SPECIFICATION.md
+│   ├── DATA_MODEL.md
+│   └── JOB_LIFECYCLE.md
+│
+├── docker-compose.yml
+├── .env.example
+├── .gitignore
+├── README.md
+└── AGENTS.md
+```
+
+This structure is a starting point. Directories may be adjusted as implementation requirements become clearer.
+
+## 10. Initial Implementation Scope
+
+The first commit establishes the development environment and repository foundation.
+
+### 10.1 Included
+
+- Initialise the monorepo.
+- Create the Java 25 Spring Boot conductor project.
+- Configure Gradle and its dependency management.
+- Create the initial Python worker package.
+- Configure Python dependency management.
+- Create Dockerfiles for the application components.
+- Create a Docker Compose development environment.
+- Configure the database service and application connection settings.
+- Add environment variable templates.
+- Establish basic application and test package structures.
+- Add initial project documentation.
+- Configure basic build and development commands.
+
+### 10.2 Excluded
+
+The first commit does not need to implement:
+
+- Job submission or retrieval.
+- Job scheduling or dispatch.
+- Worker registration or authentication.
+- Worker capability matching.
+- Job execution.
+- Result delivery or retention.
+- Retry and recovery logic.
+- Worker reliability tracking.
+- A frontend or dashboard.
+
+The initial projects should build successfully, dependencies should install, and the development infrastructure should be capable of starting. Functional orchestration is outside this commit's scope.
+
+## 11. Development and Testing Approach
+
+The project will use separate test suites for the conductor and worker implementations.
+
+The conductor will use Java testing tools integrated with Gradle and Spring Boot.
+
+The Python worker will use a Python testing framework configured through its project dependency management.
+
+Future testing will include:
+
+- Unit tests for individual components.
+- Integration tests for database interactions.
+- Protocol tests between conductor and workers.
+- Containerised integration tests.
+- Failure and recovery tests.
+- End-to-end job submission and retrieval tests.
+
+The initial boilerplate should establish test locations and basic test execution commands without requiring comprehensive application behaviour.
+
+## 12. Security Considerations
+
+The initial development environment will use a shared development secret for worker authentication.
+
+Secrets must be provided through environment configuration and must not be committed to source control.
+
+The system must not expose database credentials or internal connection details through its public API.
+
+A production authentication and authorisation model will be designed separately.
+
+## 13. Future Development Milestones
+
+The anticipated implementation order is:
+
+1. **Repository foundation:** Tooling, project structure, containers and database configuration.
+2. **Worker connectivity:** Establish worker connections, authentication and registration.
+3. **Capability management:** Advertise, store and evaluate worker capabilities.
+4. **Job submission:** Implement requester-facing job submission and persistence.
+5. **Job dispatch:** Implement scheduling, capacity reservation and assignment acknowledgements.
+6. **Job execution:** Implement the Python worker runtime and initial handlers.
+7. **Result management:** Implement completion, notification, retrieval and expiry.
+8. **Reliability:** Implement retries, failure classification and worker capability suspension.
+9. **Recovery:** Implement restart handling and interrupted assignment recovery.
+10. **Additional worker runtime:** Introduce another language implementation to demonstrate protocol independence.
+
+---
+
+## 14. Open Decisions
+
+The following decisions remain provisional or require further design.
+
+| Topic | Current position |
+|---|---|
+| Database engine | PostgreSQL recommended; confirmation pending |
+| Worker transport | WebSocket proposed for push communication |
+| Capability schema terminology | `requirements` versus `accepts` |
+| Result delivery acknowledgement | Exact mechanism to be defined |
+| Job retry policy | To be defined |
+| Assignment lease and recovery | To be defined |
+| Result retention duration | Approximately one minute |
+| Authentication | Shared development secret initially |
+| Future worker language | C++ is a possible later addition |
+
+These decisions should be resolved before implementing the features that depend on them. They do not prevent the initial repository foundation from being created.
+
