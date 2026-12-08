@@ -56,4 +56,5 @@ is not currently consumed by application code.
 - [API specification](docs/API_SPECIFICATION.md)
 - [Data model](docs/DATA_MODEL.md)
 - [Job lifecycle](docs/JOB_LIFECYCLE.md)
+- [Worker protocol and registration](docs/WORKER_PROTOCOL.md)
 - [Worker protocol notes](shared/protocols/README.md)

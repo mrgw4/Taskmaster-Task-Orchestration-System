@@ -104,16 +104,17 @@ A worker is responsible for:
 
 - Establishing and maintaining its connection to the conductor.
 - Authenticating and registering itself.
-- Advertising supported job types and acceptance criteria.
-- Reporting its available execution capacity.
+- Dynamically registering its identity, capabilities, accepted requirements and execution capacity.
 - Receiving assigned jobs.
 - Executing the appropriate handler.
 - Reporting acknowledgements, progress, completion and failures.
-- Reporting connection and execution problems where possible.
+- Reporting the status of outstanding assignments after reconnecting.
 
 The initial worker implementation will use Python.
 
 The worker runtime will manage communication and job lifecycle integration. Individual job handlers will implement the actual task-specific functionality.
+
+Workers are independent, long-running processes. They may connect to and disconnect from the conductor without interrupting it. A disconnection removes that worker's capabilities from active availability, but does not delete submitted jobs or execution history.
 
 ### 4.4 Worker Capabilities
 
@@ -144,7 +145,9 @@ The conductor trusts the worker's advertised capabilities. It does not independe
 
 Job requirements are evaluated against the worker's advertised acceptance criteria. Multiple workers may advertise the same job type while accepting different inputs or constraints.
 
-Worker-advertised capabilities must remain distinct from conductor-managed eligibility. The conductor may suspend a particular worker's ability to receive a job type without changing the worker's original registration.
+Worker-advertised capabilities must remain distinct from conductor-managed eligibility. Advertised capabilities are available for matching only while the worker is connected and eligible. The conductor may suspend a particular worker's ability to receive a job type without changing the worker's original registration.
+
+Capacity is registered by the worker and used by the conductor when managing assignments. The exact capacity semantics and update mechanism remain open.
 
 ### 4.5 Database
 
@@ -214,9 +217,10 @@ The protocol will use structured messages for:
 - Progress updates.
 - Job completion.
 - Job failure.
+- Reconnection and reporting outstanding assignment status.
 - Heartbeats and connection management.
 
-The protocol must be documented independently of the Python implementation.
+The protocol must be documented independently of the Python implementation. Its communication and registration design is described in [the worker protocol specification](../docs/WORKER_PROTOCOL.md); that document records which details remain undecided.
 
 ## 6. Job Lifecycle
 
@@ -226,7 +230,7 @@ The intended high-level lifecycle is:
 2. The conductor validates the submission.
 3. The conductor persists the job.
 4. The conductor returns a job identifier.
-5. The scheduler finds an eligible worker.
+5. The job waits until a suitable, connected and eligible worker is available; it may wait through worker disconnections.
 6. The conductor reserves worker capacity and dispatches the job.
 7. The worker acknowledges the assignment.
 8. The worker executes the requested handler.
@@ -236,7 +240,9 @@ The intended high-level lifecycle is:
 
 Jobs must remain identifiable after completion, including after their result payload has expired.
 
-The precise state machine and permitted transitions will be defined in the job lifecycle specification.
+Jobs have configurable expiry conditions. An expired job is no longer executable, and its requester must be informed. Job expiry is distinct from completed-result retention.
+
+The precise state machine, expiry conditions and permitted transitions are described at a high level in [the job lifecycle specification](../docs/JOB_LIFECYCLE.md); unresolved mechanics remain marked as open questions there.
 
 ## 7. Persistence and Result Retention
 
@@ -246,7 +252,9 @@ Job records will be persisted so that the conductor can recover job state after 
 
 The requester does not need to remain connected while a job is executing. It can reconnect later and retrieve the current status or completed result.
 
-The system must account for interrupted assignments and uncertain execution outcomes during recovery.
+Jobs remain persisted while waiting for suitable workers. A worker disconnection does not automatically fail an assigned job or delete its execution history. On reconnect, a worker may report outstanding assignment status; unfinished work may continue and completed results may be submitted if the assignment remains valid.
+
+The conductor is authoritative over assignment ownership and job state. Assignment IDs identify assignments, and attempt numbers distinguish execution attempts. A stale assignment must not overwrite or complete a job after it has been reassigned.
 
 ### 7.2 Result Retention
 
@@ -305,9 +313,27 @@ The conductor must be able to identify jobs that were interrupted by a restart.
 
 It must distinguish between jobs that were never dispatched, jobs that were dispatched but not acknowledged, and jobs that may have been executing.
 
-Recovery policies and assignment lease behaviour will be defined in a subsequent implementation specification.
+Disconnection or a restart does not by itself establish that an assigned job failed. The conductor determines whether an assignment remains valid when a worker reconnects or reports a result. Assignment IDs and attempt numbers allow it to reject stale updates after reassignment.
 
-## 9. Initial Repository Structure
+Recovery policies, assignment validity and lease behaviour will be defined in a subsequent implementation specification. See the [job lifecycle specification](../docs/JOB_LIFECYCLE.md) for the agreed recovery principles and open questions.
+
+## 9. Dynamic Worker Registration and Availability
+
+Workers are independent, long-running processes that can connect to and disconnect from the conductor without interrupting the conductor.
+
+On connection, workers dynamically register their identity, capabilities, accepted requirements and execution capacity. Whether and how registration can be updated while connected remains to be defined.
+
+Advertised capabilities are available for job matching only while their worker is connected and eligible to accept work. The conductor controls eligibility separately from the worker's advertised registration.
+
+Disconnecting a worker removes its capabilities from active availability but does not delete submitted jobs or execution history. Jobs that have no suitable available worker remain persisted and may wait for a worker to reconnect or for another suitable worker to become available.
+
+Jobs have configurable expiry conditions. Once a job expires, it is no longer executable and its requester must be informed. The exact expiry rules and notification mechanism are open design questions.
+
+Disconnection does not automatically constitute job failure. A worker may reconnect and report the status of outstanding assignments. Unfinished work may continue, and completed results may be submitted after reconnection, provided the assignment remains valid. The conductor is authoritative over assignment ownership and job state. Assignment IDs and attempt numbers distinguish assignments and execution attempts; stale assignments cannot overwrite or complete a job that has been reassigned.
+
+The [worker protocol specification](../docs/WORKER_PROTOCOL.md) and [job lifecycle specification](../docs/JOB_LIFECYCLE.md) expand these principles without defining unresolved protocol or recovery mechanics.
+
+## 10. Initial Repository Structure
 
 The initial repository will be a monorepo containing the conductor, worker implementations, shared protocol documentation and project documentation.
 
@@ -342,7 +368,8 @@ job-orchestrator/
 │   ├── ARCHITECTURE.md
 │   ├── API_SPECIFICATION.md
 │   ├── DATA_MODEL.md
-│   └── JOB_LIFECYCLE.md
+│   ├── JOB_LIFECYCLE.md
+│   └── WORKER_PROTOCOL.md
 │
 ├── docker-compose.yml
 ├── .env.example
@@ -353,11 +380,11 @@ job-orchestrator/
 
 This structure is a starting point. Directories may be adjusted as implementation requirements become clearer.
 
-## 10. Initial Implementation Scope
+## 11. Initial Implementation Scope
 
 The first commit establishes the development environment and repository foundation.
 
-### 10.1 Included
+### 11.1 Included
 
 - Initialise the monorepo.
 - Create the Java 25 Spring Boot conductor project.
@@ -372,7 +399,7 @@ The first commit establishes the development environment and repository foundati
 - Add initial project documentation.
 - Configure basic build and development commands.
 
-### 10.2 Excluded
+### 11.2 Excluded
 
 The first commit does not need to implement:
 
@@ -388,7 +415,7 @@ The first commit does not need to implement:
 
 The initial projects should build successfully, dependencies should install, and the development infrastructure should be capable of starting. Functional orchestration is outside this commit's scope.
 
-## 11. Development and Testing Approach
+## 12. Development and Testing Approach
 
 The project will use separate test suites for the conductor and worker implementations.
 
@@ -407,7 +434,7 @@ Future testing will include:
 
 The initial boilerplate should establish test locations and basic test execution commands without requiring comprehensive application behaviour.
 
-## 12. Security Considerations
+## 13. Security Considerations
 
 The initial development environment will use a shared development secret for worker authentication.
 
@@ -417,7 +444,7 @@ The system must not expose database credentials or internal connection details t
 
 A production authentication and authorisation model will be designed separately.
 
-## 13. Future Development Milestones
+## 14. Future Development Milestones
 
 The anticipated implementation order is:
 
@@ -434,7 +461,7 @@ The anticipated implementation order is:
 
 ---
 
-## 14. Open Decisions
+## 15. Open Decisions
 
 The following decisions remain provisional or require further design.
 
@@ -445,7 +472,12 @@ The following decisions remain provisional or require further design.
 | Capability schema terminology | `requirements` versus `accepts` |
 | Result delivery acknowledgement | Exact mechanism to be defined |
 | Job retry policy | To be defined |
-| Assignment lease and recovery | To be defined |
+| Job expiry conditions and requester notification mechanism | To be defined |
+| Assignment validity, lease and recovery | To be defined |
+| Worker identity fields and uniqueness rules | To be defined |
+| Registration update and capacity reporting semantics | To be defined |
+| Connection liveness detection and reconnect reconciliation messages | To be defined |
+| Worker protocol message envelope, versioning and error handling | To be defined |
 | Result retention duration | Approximately one minute |
 | Authentication | Shared development secret initially |
 | Future worker language | C++ is a possible later addition |
