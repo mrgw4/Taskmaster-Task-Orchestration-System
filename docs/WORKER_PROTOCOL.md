@@ -46,7 +46,8 @@ the conductor has established that it is connected and eligible.
 
 The conductor pushes assignments to workers over their established
 connections. The protocol is expected to support assignment delivery,
-acknowledgements, progress, completion, failure, and connection management.
+acknowledgements, progress, completion, failure, reconnection reconciliation,
+cancellation and connection management.
 
 Assignment IDs identify individual assignments, while attempt numbers
 distinguish execution attempts. The conductor is authoritative over assignment
@@ -58,6 +59,51 @@ Disconnection alone does not mean that an assignment or job has failed. On
 reconnection, a worker may report the status of its outstanding assignments.
 Unfinished work may continue, and completed results may be submitted after
 reconnection, if the conductor determines that the assignment remains valid.
+
+## Reconnection and recovery messages
+
+The protocol should provide a reconnection report that identifies the worker
+and lists each outstanding assignment it believes it is executing. The report
+should include enough assignment context for the conductor to determine whether
+the assignment remains authoritative.
+
+For each outstanding assignment, the conductor replies with one of these
+conceptual outcomes:
+
+- **Assignment is valid:** the worker may continue execution and may report
+  progress or submit a completed result for that assignment.
+- **Assignment is cancelled:** the worker must stop the previous execution. A
+  new assignment, if any, is delivered separately with a new assignment
+  identifier or generation.
+- **Assignment is stale or unknown:** the worker must ignore the local
+  execution and must not submit work as a result of that assignment.
+
+If the assignment remains valid after reconnection, progress and completed
+result messages must include the assignment identifier or generation so the
+conductor can verify authority. A worker must not submit a result for an
+assignment that is no longer authoritative.
+
+## Required worker and conductor behaviours
+
+The protocol contract is expected to include these message categories:
+
+- **Reconnect/report outstanding assignments:** sent by a worker after
+  reconnection to identify assignments it believes it is still executing.
+- **Progress update:** sent by a worker for an authoritative assignment,
+  including assignment and attempt context.
+- **Completed work submission:** sent by a worker for an authoritative
+  assignment, including the assignment and attempt context and completed
+  result.
+- **Assignment cancellation:** sent by the conductor when reassignment invalidates
+  a previous assignment. The worker must cease execution and treat subsequent
+  reports or results for that assignment as non-authoritative.
+- **Assignment acknowledgement:** sent by the worker to confirm receipt and
+  execution authority for a delivered assignment.
+
+The exact message names, envelope fields, acknowledgement semantics and
+transport framing are not yet established. Assignment identifiers or generations
+must be unambiguous, but whether they are separate fields or combined with an
+attempt identifier is an open protocol decision.
 
 ## Security
 
@@ -84,6 +130,11 @@ The following protocol details are intentionally unresolved:
   handling rules are required?
 - Which reconnect message reports outstanding assignments, and what details
   must it contain?
+- What exact reconnect acknowledgement and cancellation message names and
+  fields are required?
+- How are progress, completion and cancellation correlated with assignment
+  identifiers and generations, and how are stale reports acknowledged or
+  rejected?
 - How does the conductor establish that an assignment remains valid, including
   lease, timeout and reassignment rules?
 - What production authentication and authorization model will be used?

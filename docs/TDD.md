@@ -240,7 +240,9 @@ The intended high-level lifecycle is:
 
 Jobs must remain identifiable after completion, including after their result payload has expired.
 
-Jobs have configurable expiry conditions. An expired job is no longer executable, and its requester must be informed. Job expiry is distinct from completed-result retention.
+Jobs waiting for an eligible, connected worker remain in the main scheduling queue for a configurable queue-expiry period. If that period expires without an eligible worker becoming available, the job is abandoned and the original requester is notified. Queue expiry is independent of the worker disconnection grace period.
+
+Jobs have configurable expiry conditions for queue waiting. Completed-result retention remains a separate policy. An expired job is no longer executable, and its requester must be informed.
 
 The precise state machine, expiry conditions and permitted transitions are described at a high level in [the job lifecycle specification](../docs/JOB_LIFECYCLE.md); unresolved mechanics remain marked as open questions there.
 
@@ -327,9 +329,13 @@ Advertised capabilities are available for job matching only while their worker i
 
 Disconnecting a worker removes its capabilities from active availability but does not delete submitted jobs or execution history. Jobs that have no suitable available worker remain persisted and may wait for a worker to reconnect or for another suitable worker to become available.
 
-Jobs have configurable expiry conditions. Once a job expires, it is no longer executable and its requester must be informed. The exact expiry rules and notification mechanism are open design questions.
+If a worker disconnects while executing a job, the conductor starts a configurable reconnection grace period. If the worker reconnects within that period while the assignment is still authoritative, it may resume reporting progress or submit its completed result. If the grace period expires before reconnection, the assignment is invalidated and the job returns to the back of the main scheduling queue for normal eligibility-based scheduling. Recovered jobs receive no special priority.
 
-Disconnection does not automatically constitute job failure. A worker may reconnect and report the status of outstanding assignments. Unfinished work may continue, and completed results may be submitted after reconnection, provided the assignment remains valid. The conductor is authoritative over assignment ownership and job state. Assignment IDs and attempt numbers distinguish assignments and execution attempts; stale assignments cannot overwrite or complete a job that has been reassigned.
+The scheduler assigns jobs to eligible, connected workers based on their advertised capabilities, job requirements and available capacity. If a valid assignment is reassigned, the conductor instructs the original worker to cancel it. The worker must not be able to submit a result for an assignment that is no longer authoritative. Assignment identifiers or generations distinguish previous assignments from the current assignment and prevent stale results from being accepted.
+
+Jobs waiting for an eligible worker have a configurable queue-expiry period. If no eligible worker becomes available before expiry, the job is abandoned and the original requester is notified. Queue expiry is separate from, and must not replace, the worker disconnection grace period.
+
+Jobs have configurable queue-expiry and worker-reconnection grace conditions. Exact timeout durations are unresolved. The exact expiry evaluation and requester notification mechanisms remain open design questions.
 
 The [worker protocol specification](../docs/WORKER_PROTOCOL.md) and [job lifecycle specification](../docs/JOB_LIFECYCLE.md) expand these principles without defining unresolved protocol or recovery mechanics.
 
@@ -472,8 +478,9 @@ The following decisions remain provisional or require further design.
 | Capability schema terminology | `requirements` versus `accepts` |
 | Result delivery acknowledgement | Exact mechanism to be defined |
 | Job retry policy | To be defined |
-| Job expiry conditions and requester notification mechanism | To be defined |
-| Assignment validity, lease and recovery | To be defined |
+| Queue-expiry duration and requester notification mechanism | Configurable; exact duration and mechanism to be defined |
+| Worker disconnection reconnection grace | Configurable; exact duration to be defined |
+| Assignment validity, stale-result rejection and recovery | Assignment and generation identifiers required; lease and reassignment mechanics to be defined |
 | Worker identity fields and uniqueness rules | To be defined |
 | Registration update and capacity reporting semantics | To be defined |
 | Connection liveness detection and reconnect reconciliation messages | To be defined |
