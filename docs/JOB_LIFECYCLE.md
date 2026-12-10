@@ -78,6 +78,26 @@ The exact reconnection grace duration is unresolved and must remain
 configurable. Queue expiry and reconnection grace are independently configured
 timeouts.
 
+## Heartbeat reconciliation
+
+Heartbeats provide liveness confirmation and assignment reconciliation while
+the worker and conductor remain connected. The worker reports its current
+execution state, and the conductor compares its locally tracked assignments
+with the conductor's authoritative assignment state.
+
+When the conductor determines that an executing assignment has been invalidated
+or reassigned, it returns or sends a cancellation instruction and/or current
+authoritative assignment information. The worker cooperatively stops that
+execution and must not submit a result for the invalidated assignment.
+
+The conductor invalidates an assignment independently of cancellation
+cooperation. A late progress report or result for the old assignment is treated
+as stale and rejected.
+
+How heartbeats report assignments and execution states, and the exact heartbeat
+payloads and cancellation acknowledgement mechanism, remain open protocol
+questions.
+
 ## Detailed states and transitions
 
 The following states describe the agreed job and assignment behaviour. Exact
@@ -97,6 +117,9 @@ open.
 - **Invalidated / reassigned:** the previous assignment is no longer
   authoritative because its worker exceeded the reconnection grace period,
   reassignment occurred, or another valid authority transition took place.
+- **Failed (recovery):** a queued or unassigned job is terminally failed because
+  conductor state restoration failed. Previously completed jobs remain
+  **Completed**, and their history is preserved.
 
 Agreed transitions include:
 
@@ -115,11 +138,46 @@ Agreed transitions include:
    the old worker is instructed to cancel and stale reports are rejected.
 7. **Invalidated -> Assigned:** normal scheduling assigns the job again, with
    a new authoritative assignment identifier or generation.
+8. **Queued or Unassigned -> Failed (recovery):** recovery restoration fails,
+   the outstanding queue is flushed, and affected requesters are notified.
+9. **Assigned or Executing -> Invalidated:** failed-recovery handling
+   invalidates each outstanding assignment and directs the worker to cancel its
+   execution. The job outcome is **Failed (recovery)**, not **Completed**,
+   when the result was not already accepted.
 
 After conductor restart, assignment validity and in-flight reconciliation rules
-require additional design. The conductor must determine whether an assignment
-can remain authoritative, but a restart must not itself invent a worker recovery
-or queue-expiry timeout.
+require a defined recovery sequence. The conductor must restore persisted state
+from storage and reconcile that state against reconnecting workers.
+
+**Normal recovery**
+
+1. Workers repeatedly attempt to register while the conductor is unavailable.
+2. The conductor attempts to restore its previous persisted state.
+3. Workers reconnect and register using their existing identities.
+4. The conductor reconciles outstanding assignments with restored job state.
+5. Normal scheduling resumes only after recovery succeeds.
+
+**Failed recovery**
+
+1. If state restoration fails, the conductor raises a recovery-failure flag.
+2. While the flag is active, newly registering workers must not receive new
+   jobs.
+3. Workers registering during this process are instructed to cancel all
+   outstanding assignments and executions.
+4. Queued and unassigned jobs are marked as failed.
+5. Requesters are notified that their jobs have failed.
+6. Previously completed job history is preserved.
+7. The system returns to normal operation only after the recovery flush has
+   completed.
+
+Cancellation remains cooperative and does not replace conductor-side
+invalidation. The affected assignments are invalidated when the recovery failure
+is established, so later worker reports or results cannot be accepted. Exact
+timeout values are unchanged and no restart-specific timeout is introduced.
+
+The exact mechanisms for tracking the recovery-failure flag and flush
+completion, acknowledging cancellation, handling workers that do not
+acknowledge, and delivering requester failure notifications remain unresolved.
 
 ## Requester information
 
@@ -135,6 +193,12 @@ notification and delivery acknowledgement mechanisms have not been decided.
   what is the default?
 - How are reconnection grace and queue expiry evaluated when the conductor
   restarts or workers remain disconnected?
+- What exact heartbeat request and response schemas apply to assignment reconciliation?
+- How do workers report local assignments and execution states?
+- How does cancellation acknowledgement work?
+- How are workers that fail to acknowledge cancellation handled?
+- How are the recovery-failure flag and recovery flush completion tracked?
+- How are requester failure notifications for failed recovery delivered?
 - What requester notification mechanism is used for expiry and completion, and
   how are delivery failures or acknowledgements handled?
 - Which job states and assignment transitions are permitted, particularly
@@ -148,5 +212,5 @@ notification and delivery acknowledgement mechanisms have not been decided.
 
 ## Related documents
 
-- [Technical design document](../Documents/TDD.md)
+- [Technical design document](./TDD.md)
 - [Worker protocol and registration](./WORKER_PROTOCOL.md)

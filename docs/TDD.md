@@ -222,6 +222,8 @@ The protocol will use structured messages for:
 
 The protocol must be documented independently of the Python implementation. Its communication and registration design is described in [the worker protocol specification](../docs/WORKER_PROTOCOL.md); that document records which details remain undecided.
 
+Heartbeats serve as both liveness checks and assignment reconciliation. A worker reports its current execution state, and the conductor compares the worker's locally tracked assignments with the conductor's authoritative assignment state. A worker may receive cancellation instructions or authoritative assignment information in a heartbeat response. If an assignment has been invalidated or reassigned, the conductor instructs the worker to cancel the execution, and the worker must not submit a result for that assignment. Exact heartbeat payload and response schemas remain open protocol decisions.
+
 ## 6. Job Lifecycle
 
 The intended high-level lifecycle is:
@@ -311,13 +313,29 @@ The conductor should track reliability per worker and job type, allowing an indi
 
 ### 8.3 Restart Recovery
 
-The conductor must be able to identify jobs that were interrupted by a restart.
+The conductor must restore persisted job and assignment state after restart and reconcile that state with workers that reconnect.
 
-It must distinguish between jobs that were never dispatched, jobs that were dispatched but not acknowledged, and jobs that may have been executing.
+**Normal recovery**
 
-Disconnection or a restart does not by itself establish that an assigned job failed. The conductor determines whether an assignment remains valid when a worker reconnects or reports a result. Assignment IDs and attempt numbers allow it to reject stale updates after reassignment.
+- Workers repeatedly attempt to register with the conductor while it is unavailable.
+- The conductor attempts to restore its previous state from persistent storage.
+- Workers reconnect and register using their existing identities.
+- The conductor reconciles outstanding worker assignments against the restored job state.
+- Normal scheduling resumes only after recovery is successful.
 
-Recovery policies, assignment validity and lease behaviour will be defined in a subsequent implementation specification. See the [job lifecycle specification](../docs/JOB_LIFECYCLE.md) for the agreed recovery principles and open questions.
+**Failed recovery**
+
+- If restoring the previous state fails, the conductor raises a recovery-failure flag.
+- While this flag is active, newly registering workers must not receive new jobs.
+- Workers registering during this process are instructed to cancel all outstanding assignments and executions.
+- Queued and unassigned jobs are marked as failed.
+- Requesters are notified that their jobs have failed.
+- Previously completed job history is preserved.
+- The system returns to normal operation only after the recovery flush has completed.
+
+Cancellation is cooperative. The conductor must invalidate affected assignments independently of whether a worker acknowledges or stops promptly, and late or stale results cannot be accepted. Worker assignment reporting and reconciliation occur through heartbeats or reconnect/registration information as determined by the protocol design.
+
+This describes recovery outcomes and sequencing, not exact persistence formats, failure flags, heartbeat or registration payloads, cancellation acknowledgements, or notification delivery. Those remain implementation and protocol decisions. Assignment IDs and attempt numbers allow stale updates to be rejected after reassignment. See the [job lifecycle specification](../docs/JOB_LIFECYCLE.md) and [worker protocol specification](../docs/WORKER_PROTOCOL.md) for related principles and open questions.
 
 ## 9. Dynamic Worker Registration and Availability
 
@@ -481,6 +499,10 @@ The following decisions remain provisional or require further design.
 | Queue-expiry duration and requester notification mechanism | Configurable; exact duration and mechanism to be defined |
 | Worker disconnection reconnection grace | Configurable; exact duration to be defined |
 | Assignment validity, stale-result rejection and recovery | Assignment and generation identifiers required; lease and reassignment mechanics to be defined |
+| Heartbeat reconciliation payload and response | Exact request/response schemas and worker execution-state reporting format to be defined |
+| Cancellation acknowledgement and unresponsive workers | Acknowledgement mechanics and handling for workers that do not acknowledge cancellation to be defined |
+| Recovery-failure state and flush tracking | Recovery-failure flag and flush completion representation to be defined |
+| Recovery requester failure notification | Notification delivery and acknowledgement mechanism to be defined |
 | Worker identity fields and uniqueness rules | To be defined |
 | Registration update and capacity reporting semantics | To be defined |
 | Connection liveness detection and reconnect reconciliation messages | To be defined |

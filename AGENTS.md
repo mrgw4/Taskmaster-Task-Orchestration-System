@@ -2,7 +2,7 @@
 
 ## Architectural reference
 
-Read [Documents/TDD.md](Documents/TDD.md) before making architectural changes.
+Read [docs/TDD.md](docs/TDD.md) before making architectural changes.
 Keep changes within its stated scope. The current milestone is repository
 foundation only; do not add orchestration behavior unless a later task requests
 it and updates the design accordingly.

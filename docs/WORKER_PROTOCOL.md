@@ -67,6 +67,34 @@ and lists each outstanding assignment it believes it is executing. The report
 should include enough assignment context for the conductor to determine whether
 the assignment remains authoritative.
 
+## Heartbeat reconciliation
+
+Heartbeats serve two purposes:
+
+- Confirm that a worker is still connected and operational.
+- Allow the conductor to reconcile the worker's locally tracked assignments
+  against the conductor's authoritative assignment state.
+
+The worker reports its current execution state through heartbeats. The exact
+set of execution-state and assignment information reported is an open protocol
+design decision. The conductor checks whether each reported assignment is still
+valid and can determine whether it has been invalidated or reassigned.
+
+If a worker is executing an assignment that is no longer authoritative, the
+conductor instructs the worker to cancel that execution. A heartbeat response
+may carry cancellation instructions or authoritative assignment information.
+The worker must stop or ignore cancelled or stale executions and must not submit
+results for assignments that the conductor has invalidated.
+
+Conductor-side invalidation is authoritative and does not depend on receiving a
+cancellation acknowledgement. Cancellation is cooperative: a late heartbeat or
+result may arrive after cancellation, but the conductor must still reject the
+stale assignment and cannot accept its result.
+
+Heartbeats complement reconnection reconciliation. Exact heartbeat request and
+response schemas and the mechanism for reporting assignments and execution
+states remain unresolved.
+
 For each outstanding assignment, the conductor replies with one of these
 conceptual outcomes:
 
@@ -137,9 +165,14 @@ The following protocol details are intentionally unresolved:
   rejected?
 - How does the conductor establish that an assignment remains valid, including
   lease, timeout and reassignment rules?
+- What exact heartbeat request and response schemas should be used?
+- How should workers report their current assignments and execution states?
+- How should cancellation acknowledgements work?
+- How should the conductor handle workers that fail to acknowledge cancellation?
+- How are heartbeats and reconnection reports reconciled with each other?
 - What production authentication and authorization model will be used?
 
 ## Related documents
 
-- [Technical design document](../Documents/TDD.md)
+- [Technical design document](./TDD.md)
 - [Job lifecycle](./JOB_LIFECYCLE.md)

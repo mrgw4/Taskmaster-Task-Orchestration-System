@@ -51,7 +51,7 @@ is not currently consumed by application code.
 
 ## Project documentation
 
-- [Technical design document](Documents/TDD.md)
+- [Technical design document](docs/TDD.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [API specification](docs/API_SPECIFICATION.md)
 - [Data model](docs/DATA_MODEL.md)
