@@ -222,7 +222,12 @@ The protocol will use structured messages for:
 
 The protocol must be documented independently of the Python implementation. Its communication and registration design is described in [the worker protocol specification](../docs/WORKER_PROTOCOL.md); that document records which details remain undecided.
 
-Heartbeats serve as both liveness checks and assignment reconciliation. A worker reports its current execution state, and the conductor compares the worker's locally tracked assignments with the conductor's authoritative assignment state. A worker may receive cancellation instructions or authoritative assignment information in a heartbeat response. If an assignment has been invalidated or reassigned, the conductor instructs the worker to cancel the execution, and the worker must not submit a result for that assignment. Exact heartbeat payload and response schemas remain open protocol decisions.
+Heartbeats provide worker liveness and assignment reconciliation. A worker
+sends a one-way `HEARTBEAT` containing its active job count and active
+assignment IDs and statuses. The conductor compares this report with its
+authoritative assignment state, updates its worker execution view and issues
+`CANCEL` messages for invalid or stale assignments. There is no dedicated
+heartbeat response. The exact heartbeat interval and timeout rules remain open.
 
 ## 6. Job Lifecycle
 
@@ -335,7 +340,7 @@ The conductor must restore persisted job and assignment state after restart and 
 
 Cancellation is cooperative. The conductor must invalidate affected assignments independently of whether a worker acknowledges or stops promptly, and late or stale results cannot be accepted. Worker assignment reporting and reconciliation occur through heartbeats or reconnect/registration information as determined by the protocol design.
 
-This describes recovery outcomes and sequencing, not exact persistence formats, failure flags, heartbeat or registration payloads, cancellation acknowledgements, or notification delivery. Those remain implementation and protocol decisions. Assignment IDs and attempt numbers allow stale updates to be rejected after reassignment. See the [job lifecycle specification](../docs/JOB_LIFECYCLE.md) and [worker protocol specification](../docs/WORKER_PROTOCOL.md) for related principles and open questions.
+This describes recovery outcomes and sequencing, not exact persistence formats, failure flags, heartbeat or registration payloads, or notification delivery. Those remain implementation and protocol decisions. Assignment IDs and attempt numbers allow stale updates to be rejected after reassignment. See the [job lifecycle specification](../docs/JOB_LIFECYCLE.md) and [worker protocol specification](../docs/WORKER_PROTOCOL.md) for related principles and open questions.
 
 ## 9. Dynamic Worker Registration and Availability
 
@@ -460,7 +465,14 @@ The initial boilerplate should establish test locations and basic test execution
 
 ## 13. Security Considerations
 
-The initial development environment will use a shared development secret for worker authentication.
+The initial worker authentication design uses two separate credentials:
+
+- An orchestrator registration passkey shared for worker admission.
+- Individual worker authentication keys issued to and used by workers.
+
+Worker authentication keys expire based on their creation time. Valid keys are
+retained across reconnection, while an expired key is replaced after
+registration-passkey authentication.
 
 Secrets must be provided through environment configuration and must not be committed to source control.
 
@@ -499,16 +511,13 @@ The following decisions remain provisional or require further design.
 | Queue-expiry duration and requester notification mechanism | Configurable; exact duration and mechanism to be defined |
 | Worker disconnection reconnection grace | Configurable; exact duration to be defined |
 | Assignment validity, stale-result rejection and recovery | Assignment and generation identifiers required; lease and reassignment mechanics to be defined |
-| Heartbeat reconciliation payload and response | Exact request/response schemas and worker execution-state reporting format to be defined |
-| Cancellation acknowledgement and unresponsive workers | Acknowledgement mechanics and handling for workers that do not acknowledge cancellation to be defined |
+| Heartbeat interval and timeout | Exact heartbeat interval and timeout rules to be defined |
+| Cancellation for unresponsive workers | Handling workers that do not stop promptly remains to be defined |
 | Recovery-failure state and flush tracking | Recovery-failure flag and flush completion representation to be defined |
 | Recovery requester failure notification | Notification delivery and acknowledgement mechanism to be defined |
-| Worker identity fields and uniqueness rules | To be defined |
 | Registration update and capacity reporting semantics | To be defined |
 | Connection liveness detection and reconnect reconciliation messages | To be defined |
-| Worker protocol message envelope, versioning and error handling | To be defined |
 | Result retention duration | Approximately one minute |
-| Authentication | Shared development secret initially |
 | Future worker language | C++ is a possible later addition |
 
 These decisions should be resolved before implementing the features that depend on them. They do not prevent the initial repository foundation from being created.

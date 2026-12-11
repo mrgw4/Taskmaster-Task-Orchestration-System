@@ -86,17 +86,22 @@ execution state, and the conductor compares its locally tracked assignments
 with the conductor's authoritative assignment state.
 
 When the conductor determines that an executing assignment has been invalidated
-or reassigned, it returns or sends a cancellation instruction and/or current
-authoritative assignment information. The worker cooperatively stops that
-execution and must not submit a result for the invalidated assignment.
+or reassigned, it sends a `CANCEL` message identifying the assignment by
+assignment ID. The worker cooperatively stops that execution and must not
+submit a result for the invalidated assignment.
 
 The conductor invalidates an assignment independently of cancellation
 cooperation. A late progress report or result for the old assignment is treated
 as stale and rejected.
 
-How heartbeats report assignments and execution states, and the exact heartbeat
-payloads and cancellation acknowledgement mechanism, remain open protocol
-questions.
+`HEARTBEAT` is one-way and has no dedicated response. It reports the number of
+active jobs and only the worker's currently active assignments. The worker
+reports each assignment's job ID, assignment ID and status. Completed and
+failed jobs are omitted.
+
+There is no separate cancellation acknowledgement. Cancellation is reflected
+naturally in the next heartbeat after the worker finishes stopping the
+execution and removes the assignment from the active list.
 
 ## Detailed states and transitions
 
@@ -176,8 +181,8 @@ is established, so later worker reports or results cannot be accepted. Exact
 timeout values are unchanged and no restart-specific timeout is introduced.
 
 The exact mechanisms for tracking the recovery-failure flag and flush
-completion, acknowledging cancellation, handling workers that do not
-acknowledge, and delivering requester failure notifications remain unresolved.
+completion, handling workers that remain unresponsive or do not stop promptly,
+and delivering requester failure notifications remain unresolved.
 
 ## Requester information
 
@@ -193,10 +198,8 @@ notification and delivery acknowledgement mechanisms have not been decided.
   what is the default?
 - How are reconnection grace and queue expiry evaluated when the conductor
   restarts or workers remain disconnected?
-- What exact heartbeat request and response schemas apply to assignment reconciliation?
-- How do workers report local assignments and execution states?
-- How does cancellation acknowledgement work?
-- How are workers that fail to acknowledge cancellation handled?
+- What heartbeat interval and timeout rules apply?
+- How are workers that remain unresponsive or fail to stop promptly handled?
 - How are the recovery-failure flag and recovery flush completion tracked?
 - How are requester failure notifications for failed recovery delivered?
 - What requester notification mechanism is used for expiry and completion, and
