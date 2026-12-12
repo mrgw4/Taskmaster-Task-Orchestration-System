@@ -88,7 +88,7 @@ The conductor is responsible for:
 - Matching jobs against eligible workers.
 - Managing worker capacity and job assignments.
 - Dispatching jobs to workers.
-- Tracking acknowledgements, progress, completion and failure.
+- Tracking heartbeats, assignment cancellation, completion and failure.
 - Applying retry policies.
 - Managing worker reliability and capability eligibility.
 - Retaining completed results according to the configured retention policy.
@@ -107,8 +107,8 @@ A worker is responsible for:
 - Dynamically registering its identity, capabilities, accepted requirements and execution capacity.
 - Receiving assigned jobs.
 - Executing the appropriate handler.
-- Reporting acknowledgements, progress, completion and failures.
-- Reporting the status of outstanding assignments after reconnecting.
+- Reporting completion and failure outcomes.
+- Reporting active assignment status through heartbeats.
 
 The initial worker implementation will use Python.
 
@@ -125,25 +125,109 @@ For example:
 ```json
 {
   "capabilities": {
-    "process_csv": {
-      "requirements": {
-        "file": {
-          "types": ["csv"],
-          "max_size_mb": 100
+    "process_csv": [
+      {
+        "requirements": {
+          "record_count": {
+            "type": "integer",
+            "operator": "lessThanOrEqual",
+            "value": 10000
+          }
         }
       }
-    },
-    "resize_image": {}
+    ],
+    "resize_image": [
+      {
+        "requirements": {}
+      }
+    ]
   },
   "capacity": 3
 }
 ```
 
 This is an illustrative registration structure, not a final protocol contract.
+The exact registration payload schemas remain in the worker protocol
+specification.
 
 The conductor trusts the worker's advertised capabilities. It does not independently inspect the worker's hardware or verify its claims.
 
 Job requirements are evaluated against the worker's advertised acceptance criteria. Multiple workers may advertise the same job type while accepting different inputs or constraints.
+
+Every requirement declares a `type`; `operator` is optional. Without an operator,
+type validation alone accepts any non-null value of that type. Operators within
+one requirement and requirements within one declaration use AND semantics.
+Multiple declarations for the same job type are alternatives using OR semantics.
+Repeating a job type or registering multiple declarations does not create
+multiple workers or additional execution capacity.
+
+The initial supported types and operators are:
+
+- `boolean`: `equals`, `notEquals`
+- `integer` and `number`: `equals`, `notEquals`, `lessThan`,
+  `lessThanOrEqual`, `greaterThan`, `greaterThanOrEqual`
+- `string`: `equals`, `notEquals`, `in`, `notIn`
+- `array`: `contains`, `notContains`
+
+String comparisons use a configurable case-sensitivity setting. JSON integers
+and fractional numbers are distinguished by declared type and validated by the
+conductor; null, implicit incompatible conversions, unsupported types and
+unsupported operators are rejected.
+
+Matching is strict in both directions: every worker requirement must be
+satisfied by the submitted job, every submitted requirement must have a
+corresponding worker declaration, missing fields do not match, and extra fields
+are rejected unless declared. The conductor does not infer job-specific
+business logic or unadvertised worker capabilities.
+
+Capability declarations use a shared validation and normalisation process.
+The conductor validates structure, types, operator compatibility and
+contradictions, rejects declarations whose accepted set can be established as
+empty, and normalises supported constraints for comparison. Numeric constraints
+may become ranges, disjoint ranges remain separate, and string constraints may
+become accepted or excluded sets.
+
+Normalisation and consolidation are separate:
+
+- Normalisation identifies a declaration's accepted set.
+- Containment determines whether one accepted set is encompassed by another.
+- Conservative consolidation removes exact duplicates and declarations enclosed
+  by a broader declaration; overlapping and disjoint declarations remain
+  separate.
+- Complete declarations are compared together, never as independent field
+  combinations that no worker supports.
+
+Aggressive consolidation is optional and defaults off/conservative. It may
+broaden fleet candidate matches, so assignment still requires checking the
+actual candidate worker's original declarations and capacity.
+
+Original worker declarations remain associated with their workers. The derived
+fleet-wide catalogue is an optimisation for finding candidates, not proof of
+individual worker eligibility. Registration adds declarations to active
+availability; disconnection removes them. The catalogue must be rebuildable
+from original declarations.
+
+The fleet catalogue is represented conceptually as a consolidation tree.
+Broader acceptance spaces are above narrower branches. The structure follows
+consolidation relationships rather than a fixed requirement-field hierarchy.
+Consolidated nodes retain links to the original worker declarations that
+contribute to them. Unique declarations remain separate checks or branches
+when no consolidation relationship exists.
+
+New declarations are conceptually inserted by starting at a broad applicable
+consolidation and traversing toward narrower branches. The exact data structure,
+insertion and traversal algorithm, and handling of ambiguous parent relationships
+remain implementation/design questions.
+
+Worker removal affects the active original declarations and requires only
+affected consolidation branches to be reconsidered where possible. The exact
+incremental maintenance algorithm is unresolved and is not implemented by this
+design.
+
+The conductor may inspect file metadata such as type or size, but it does not
+inspect file contents or decide whether a file is valid for a domain-specific
+format. The worker performs processing and content validation. File transfer
+and metadata field details remain unresolved.
 
 Worker-advertised capabilities must remain distinct from conductor-managed eligibility. Advertised capabilities are available for matching only while the worker is connected and eligible. The conductor may suspend a particular worker's ability to receive a job type without changing the worker's original registration.
 
@@ -210,38 +294,46 @@ WebSocket is the proposed transport.
 
 The protocol will use structured messages for:
 
-- Worker registration.
-- Capability updates.
-- Job assignments.
-- Assignment acknowledgements.
-- Progress updates.
-- Job completion.
-- Job failure.
-- Reconnection and reporting outstanding assignment status.
-- Heartbeats and connection management.
+- Registration and registration responses.
+- Heartbeats and cancellation.
+- Assignment delivery.
+- Completion and failure reports.
+- Completion acknowledgements.
+- Graceful disconnection.
 
-The protocol must be documented independently of the Python implementation. Its communication and registration design is described in [the worker protocol specification](../docs/WORKER_PROTOCOL.md); that document records which details remain undecided.
+The exact message inventory and behavior are maintained in
+[the worker protocol specification](./WORKER_PROTOCOL.md). It includes
+`REGISTER`, `REGISTER_ACCEPTED`, `REGISTER_REJECTED`, `HEARTBEAT`, `ASSIGN`,
+`CANCEL`, `COMPLETED`, `FAILED`, `ACKNOWLEDGED` and `LEAVING`. There is no
+separate assignment acceptance message and no separate progress message.
+
+The protocol must be documented independently of the Python implementation. Its communication and registration design is described in [the worker protocol specification](./WORKER_PROTOCOL.md); that document records which details remain undecided.
 
 Heartbeats provide worker liveness and assignment reconciliation. A worker
-sends a one-way `HEARTBEAT` containing its active job count and active
-assignment IDs and statuses. The conductor compares this report with its
-authoritative assignment state, updates its worker execution view and issues
-`CANCEL` messages for invalid or stale assignments. There is no dedicated
-heartbeat response. The exact heartbeat interval and timeout rules remain open.
+sends a periodic, one-way `HEARTBEAT` containing active assignment IDs, job IDs
+and execution statuses. `WAITING`, `WORKING` and `CANCELLING` are supported
+statuses. Completed and failed assignments are removed from the active list.
+The conductor compares the report with its authoritative assignment state,
+updates its worker execution view and issues `CANCEL` messages for invalid or
+stale assignments. Heartbeat interval and timeout are orchestrator
+configuration settings; they are not fixed protocol constants.
 
 ## 6. Job Lifecycle
 
 The intended high-level lifecycle is:
 
 1. A requester submits a job.
-2. The conductor validates the submission.
-3. The conductor persists the job.
-4. The conductor returns a job identifier.
-5. The job waits until a suitable, connected and eligible worker is available; it may wait through worker disconnections.
+2. The conductor validates and normalises its requirements.
+3. The conductor checks the fleet capability catalogue for a potential match
+   using the job type and requirements.
+4. The conductor persists and enqueues a potentially matching job and returns a
+   job identifier. Submission does not require an idle or capacity-ready worker.
+5. The job waits in the main queue until a suitable, connected and eligible
+   worker becomes available; it may wait through worker disconnections.
 6. The conductor reserves worker capacity and dispatches the job.
-7. The worker acknowledges the assignment.
+7. The worker begins executing the assignment; no separate assignment acceptance message is required.
 8. The worker executes the requested handler.
-9. The worker reports progress and eventually completion or failure.
+9. The worker reports completion or failure.
 10. The conductor records the final outcome.
 11. The requester receives a completion notification and can retrieve the result.
 
@@ -251,7 +343,7 @@ Jobs waiting for an eligible, connected worker remain in the main scheduling que
 
 Jobs have configurable expiry conditions for queue waiting. Completed-result retention remains a separate policy. An expired job is no longer executable, and its requester must be informed.
 
-The precise state machine, expiry conditions and permitted transitions are described at a high level in [the job lifecycle specification](../docs/JOB_LIFECYCLE.md); unresolved mechanics remain marked as open questions there.
+The precise state machine, expiry conditions and permitted transitions are described at a high level in [the job lifecycle specification](./JOB_LIFECYCLE.md); unresolved mechanics remain marked as open questions there.
 
 ## 7. Persistence and Result Retention
 
@@ -269,15 +361,27 @@ The conductor is authoritative over assignment ownership and job state. Assignme
 
 Completed results will be stored temporarily rather than retained indefinitely.
 
-Every completed result will have a fixed expiry time calculated from its completion time.
+Every completed result will have an expiry time calculated from its completion
+time using the orchestrator-configured result retention duration.
 
 The intended policy is:
 
 - A result is stored when a worker reports successful completion.
+- The conductor validates the assignment and stores the result before sending
+  `ACKNOWLEDGED` for that assignment.
+- Workers retain pending completion results and retransmit `COMPLETED` on the
+  heartbeat interval until acknowledgement is received.
+- If acknowledgement is lost, retransmission is acknowledged and is not treated
+  as a new completion.
+- Multiple valid results for the same still-valid assignment replace the stored
+  result before requester delivery; the newest result wins.
+- Once delivered to the requester, later results for that assignment are
+  discarded.
+- Results for invalidated or superseded assignments are always discarded.
 - The conductor attempts to deliver the result to the requester.
 - The requester can retrieve the result through a status check while it remains available.
 - Successful initial delivery does not remove the result immediately.
-- A result remains available for approximately one minute after completion.
+- Result retention duration is an orchestrator configuration setting.
 - Failed delivery does not extend the result's expiry.
 - Retrieving a result does not reset its expiry.
 - Expired result payloads are deleted regardless of whether they have been collected.
@@ -316,6 +420,12 @@ Unexpected worker crashes, invalid protocol behaviour and repeated execution tim
 
 The conductor should track reliability per worker and job type, allowing an individual capability to be suspended without globally banning the worker.
 
+Worker-supplied failure information is opaque to the conductor. The conductor
+controls whether a failed job is retried. A retry receives a new assignment ID
+while retaining the original job ID. Failed jobs permitted to retry return to
+the back of the main queue. The retry limit is configured at orchestrator
+startup.
+
 ### 8.3 Restart Recovery
 
 The conductor must restore persisted job and assignment state after restart and reconcile that state with workers that reconnect.
@@ -340,7 +450,7 @@ The conductor must restore persisted job and assignment state after restart and 
 
 Cancellation is cooperative. The conductor must invalidate affected assignments independently of whether a worker acknowledges or stops promptly, and late or stale results cannot be accepted. Worker assignment reporting and reconciliation occur through heartbeats or reconnect/registration information as determined by the protocol design.
 
-This describes recovery outcomes and sequencing, not exact persistence formats, failure flags, heartbeat or registration payloads, or notification delivery. Those remain implementation and protocol decisions. Assignment IDs and attempt numbers allow stale updates to be rejected after reassignment. See the [job lifecycle specification](../docs/JOB_LIFECYCLE.md) and [worker protocol specification](../docs/WORKER_PROTOCOL.md) for related principles and open questions.
+This describes recovery outcomes and sequencing, not exact persistence formats, failure flags, heartbeat or registration payloads, or notification delivery. Those remain implementation and protocol decisions. Assignment IDs and attempt numbers allow stale updates to be rejected after reassignment. See the [job lifecycle specification](./JOB_LIFECYCLE.md) and [worker protocol specification](./WORKER_PROTOCOL.md) for related principles and open questions.
 
 ## 9. Dynamic Worker Registration and Availability
 
@@ -348,19 +458,39 @@ Workers are independent, long-running processes that can connect to and disconne
 
 On connection, workers dynamically register their identity, capabilities, accepted requirements and execution capacity. Whether and how registration can be updated while connected remains to be defined.
 
+Workers connect to the conductor's configured WebSocket endpoint, send
+`REGISTER` as the first application-level message, and retry registration every
+few seconds until accepted or rejected. A successful registration using an
+existing worker ID replaces that worker's previous connection. Registration of
+a different worker does not disturb existing workers, and invalid registration
+does not displace an existing connection. Messages from a superseded connection
+are no longer accepted as worker messages. Worker identity persists across
+connections.
+
+New workers authenticate with the orchestrator registration passkey. Returning
+workers authenticate using their worker ID and key. An expired key may be
+replaced after successful registration-passkey authentication. The replacement
+is confirmed only after the worker proves possession of it by using it to
+authenticate.
+
 Advertised capabilities are available for job matching only while their worker is connected and eligible to accept work. The conductor controls eligibility separately from the worker's advertised registration.
 
 Disconnecting a worker removes its capabilities from active availability but does not delete submitted jobs or execution history. Jobs that have no suitable available worker remain persisted and may wait for a worker to reconnect or for another suitable worker to become available.
 
-If a worker disconnects while executing a job, the conductor starts a configurable reconnection grace period. If the worker reconnects within that period while the assignment is still authoritative, it may resume reporting progress or submit its completed result. If the grace period expires before reconnection, the assignment is invalidated and the job returns to the back of the main scheduling queue for normal eligibility-based scheduling. Recovered jobs receive no special priority.
+If a worker disconnects while executing a job, the conductor starts a configurable reconnection grace period. If the worker reconnects within that period while the assignment is still authoritative, it may continue executing or submit a completed result. If the grace period expires before reconnection, the assignment is invalidated and the job returns to the back of the main scheduling queue for normal eligibility-based scheduling. Recovered jobs receive no special priority.
 
 The scheduler assigns jobs to eligible, connected workers based on their advertised capabilities, job requirements and available capacity. If a valid assignment is reassigned, the conductor instructs the original worker to cancel it. The worker must not be able to submit a result for an assignment that is no longer authoritative. Assignment identifiers or generations distinguish previous assignments from the current assignment and prevent stale results from being accepted.
+
+An intentionally disconnecting worker sends `LEAVING` with an empty payload.
+The conductor immediately removes the worker's active capabilities and treats
+it as disconnected. `LEAVING` needs no complicated acknowledgement; if lost,
+heartbeat timeout handling detects the disconnection.
 
 Jobs waiting for an eligible worker have a configurable queue-expiry period. If no eligible worker becomes available before expiry, the job is abandoned and the original requester is notified. Queue expiry is separate from, and must not replace, the worker disconnection grace period.
 
 Jobs have configurable queue-expiry and worker-reconnection grace conditions. Exact timeout durations are unresolved. The exact expiry evaluation and requester notification mechanisms remain open design questions.
 
-The [worker protocol specification](../docs/WORKER_PROTOCOL.md) and [job lifecycle specification](../docs/JOB_LIFECYCLE.md) expand these principles without defining unresolved protocol or recovery mechanics.
+The [worker protocol specification](./WORKER_PROTOCOL.md) and [job lifecycle specification](./JOB_LIFECYCLE.md) expand these principles without defining unresolved protocol or recovery mechanics.
 
 ## 10. Initial Repository Structure
 
@@ -474,6 +604,9 @@ Worker authentication keys expire based on their creation time. Valid keys are
 retained across reconnection, while an expired key is replaced after
 registration-passkey authentication.
 
+The replacement key is considered confirmed when the worker subsequently uses
+it successfully to authenticate.
+
 Secrets must be provided through environment configuration and must not be committed to source control.
 
 The system must not expose database credentials or internal connection details through its public API.
@@ -488,7 +621,7 @@ The anticipated implementation order is:
 2. **Worker connectivity:** Establish worker connections, authentication and registration.
 3. **Capability management:** Advertise, store and evaluate worker capabilities.
 4. **Job submission:** Implement requester-facing job submission and persistence.
-5. **Job dispatch:** Implement scheduling, capacity reservation and assignment acknowledgements.
+5. **Job dispatch:** Implement scheduling, capacity reservation and assignment delivery.
 6. **Job execution:** Implement the Python worker runtime and initial handlers.
 7. **Result management:** Implement completion, notification, retrieval and expiry.
 8. **Reliability:** Implement retries, failure classification and worker capability suspension.
@@ -504,20 +637,23 @@ The following decisions remain provisional or require further design.
 | Topic | Current position |
 |---|---|
 | Database engine | PostgreSQL recommended; confirmation pending |
-| Worker transport | WebSocket proposed for push communication |
-| Capability schema terminology | `requirements` versus `accepts` |
-| Result delivery acknowledgement | Exact mechanism to be defined |
-| Job retry policy | To be defined |
-| Queue-expiry duration and requester notification mechanism | Configurable; exact duration and mechanism to be defined |
-| Worker disconnection reconnection grace | Configurable; exact duration to be defined |
+| Worker transport | Persistent WebSocket connection to the configured conductor endpoint |
+| Capability declaration payload | Exact wire fields for jobs, declarations and requirements remain to be formalized |
+| Aggregation storage and rebuild mechanism | Fleet catalogue derivation and persistence details remain to be designed |
+| File metadata fields | Exact metadata names and file transfer representation remain to be defined |
+| Worker result delivery acknowledgement | `ACKNOWLEDGED` by assignment ID; retransmission and replacement behavior established |
+| Job retry policy | Conductor-controlled; configurable startup retry limit; exact backoff and terminal-state mechanics remain open |
+| Queue-expiry duration and requester notification mechanism | Configurable setting; exact duration and mechanism to be defined |
+| Worker disconnection reconnection grace | Configurable setting; exact duration to be defined |
 | Assignment validity, stale-result rejection and recovery | Assignment and generation identifiers required; lease and reassignment mechanics to be defined |
-| Heartbeat interval and timeout | Exact heartbeat interval and timeout rules to be defined |
+| Heartbeat interval and timeout | Configurable; exact values to be defined |
 | Cancellation for unresponsive workers | Handling workers that do not stop promptly remains to be defined |
 | Recovery-failure state and flush tracking | Recovery-failure flag and flush completion representation to be defined |
 | Recovery requester failure notification | Notification delivery and acknowledgement mechanism to be defined |
 | Registration update and capacity reporting semantics | To be defined |
-| Connection liveness detection and reconnect reconciliation messages | To be defined |
-| Result retention duration | Approximately one minute |
+| Connection liveness and registration reconnection semantics | Heartbeat timeout and reconnection grace are configurable; exact implementation to be defined |
+| Result retention duration | Configurable; exact duration to be defined |
+| Worker payload schemas | Exact `ASSIGN.payload`, `ASSIGN.jobType`, `FAILED.failure` and formal JSON schemas remain open |
 | Future worker language | C++ is a possible later addition |
 
 These decisions should be resolved before implementing the features that depend on them. They do not prevent the initial repository foundation from being created.

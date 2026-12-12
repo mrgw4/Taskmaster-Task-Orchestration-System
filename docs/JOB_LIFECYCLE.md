@@ -6,9 +6,21 @@ yet.
 
 ## Submission and availability
 
-The requester submits a job to the conductor. The conductor validates and
-persists it, then returns a job identifier. The requester does not need to
-remain connected while the job waits or executes.
+The requester submits a job to the conductor. The conductor:
+
+1. Validates and normalises the submitted requirements.
+2. Checks the fleet capability catalogue for a potential match using the job
+   type and requirements.
+3. Enqueues the job if the catalogue indicates a potential match.
+4. Does not require a matching worker to be idle or have available capacity at
+   submission time.
+
+The fleet catalogue is only a precheck. The exact behavior for a job with no
+catalogue match remains unresolved and must not be assumed to introduce a
+rejection policy.
+
+The conductor persists an accepted queued job and returns a job identifier.
+The requester does not need to remain connected while the job waits or executes.
 
 A job remains persisted while waiting for a suitable worker. A suitable worker
 must be connected, eligible, advertise a compatible capability, accept the
@@ -29,20 +41,38 @@ original requester is notified.
 The queue-expiry period is separate from the worker disconnection grace period.
 The exact queue-expiry duration is unresolved and must remain configurable.
 Queue expiry also differs from completed-result retention. Completed results
-are intended to remain available for approximately one minute after completion,
-according to the TDD's existing retention policy. Expiring a result payload
-does not by itself delete the job record or change the job's completed outcome.
+remain available for the orchestrator-configured result retention duration.
+Expiring a result payload does not by itself delete the job record or change
+the job's completed outcome.
 
 ## Assignment and execution attempts
 
 When a suitable worker is selected, the conductor reserves capacity and
-dispatches an assignment. The worker acknowledges, executes and reports
-progress and an outcome. The conductor records the authoritative state.
+dispatches an assignment. The worker executes it and reports `COMPLETED` or
+`FAILED`. No separate assignment acceptance message is required. The conductor
+records the authoritative state.
+
+Worker scheduling uses the main queue in its existing order:
+
+1. When a worker becomes available, inspect queued jobs in order.
+2. Filter candidates to job types advertised by that worker.
+3. Check each candidate against the worker's original declarations.
+4. A candidate is eligible if at least one original declaration for that worker
+   satisfies the complete submitted requirement set.
+5. Assign the first suitable job if the worker has available capacity.
+6. If no suitable job exists, the worker remains available.
+
+Actual assignment is based on the worker's original declarations and current
+capacity, never on the consolidated fleet catalogue alone.
 
 An assignment ID distinguishes an individual assignment. An attempt number
 distinguishes execution attempts for the job. At-least-once execution is the
 current delivery guarantee; duplicate execution may occur, and exactly-once
 execution is not guaranteed.
+
+The conductor controls retries. A retry receives a new assignment ID and retains
+the original job ID. Failed jobs that are permitted to retry return to the back
+of the main queue. The retry limit is configured at orchestrator startup.
 
 ## Disconnection and recovery
 
@@ -54,7 +84,7 @@ When a worker disconnects while executing a job, the conductor allows a
 configurable reconnection grace period:
 
 - If the worker reconnects before the grace period expires and the assignment
-  remains authoritative, it may report progress and submit a completed result
+  remains authoritative, it may continue execution and submit a completed result
   for that assignment.
 - If the grace period expires without reconnection, the assignment is
   invalidated and the job is returned to the back of the main scheduling queue.
@@ -71,12 +101,17 @@ that would alter the current job outcome.
 
 Assignment identifiers or generations distinguish the authoritative assignment
 from previous assignments. Assignment and attempt identifiers are checked before
-progress is recorded or a result is accepted. A stale report or result is
-rejected and must not overwrite or complete the job.
+a result is accepted. A stale result is rejected and must not overwrite or
+complete the job.
 
 The exact reconnection grace duration is unresolved and must remain
 configurable. Queue expiry and reconnection grace are independently configured
 timeouts.
+
+An intentional worker shutdown sends `LEAVING` with an empty payload. The
+conductor removes that worker's advertised capabilities from active
+availability and treats it as disconnected. If `LEAVING` is lost, heartbeat
+timeout handling provides the fallback disconnection detection.
 
 ## Heartbeat reconciliation
 
@@ -91,8 +126,8 @@ assignment ID. The worker cooperatively stops that execution and must not
 submit a result for the invalidated assignment.
 
 The conductor invalidates an assignment independently of cancellation
-cooperation. A late progress report or result for the old assignment is treated
-as stale and rejected.
+cooperation. A late result for the old assignment is treated as stale and
+discarded.
 
 `HEARTBEAT` is one-way and has no dedicated response. It reports the number of
 active jobs and only the worker's currently active assignments. The worker
@@ -102,6 +137,22 @@ failed jobs are omitted.
 There is no separate cancellation acknowledgement. Cancellation is reflected
 naturally in the next heartbeat after the worker finishes stopping the
 execution and removes the assignment from the active list.
+
+## Completion acknowledgement and result replacement
+
+A worker retains a successful result until the conductor acknowledges the
+assignment with `ACKNOWLEDGED`. The conductor validates the assignment and
+stores the result before acknowledging it.
+
+The worker retransmits `COMPLETED` on the heartbeat interval until it receives
+the acknowledgement. If the acknowledgement is lost, retransmission is
+allowed. The conductor acknowledges a retransmitted result for an assignment
+already stored and does not treat it as a new completion.
+
+If multiple results arrive for the same still-valid assignment before delivery
+to the requester, the newest result replaces the previously stored result.
+Once delivered, later results for that assignment are discarded. Results from
+invalidated or superseded assignments are always discarded.
 
 ## Detailed states and transitions
 
@@ -113,7 +164,8 @@ open.
   worker is currently connected or no worker has available capacity.
 - **Assigned:** the conductor has reserved capacity and sent an assignment to
   a worker. The assignment is authoritative until invalidated or reassigned.
-- **Executing:** the worker has acknowledged and is executing the assignment.
+- **Executing:** the worker is executing the delivered assignment. No separate
+  assignment acceptance acknowledgement is required.
 - **Completed:** the authoritative worker submitted a valid result and the
   conductor recorded the final outcome.
 - **Abandoned (queue expiry):** the queued job exceeded its configurable
@@ -130,8 +182,8 @@ Agreed transitions include:
 
 1. **Queued -> Assigned:** a suitable, eligible, connected worker is selected
    and capacity is reserved.
-2. **Assigned -> Executing:** the assignment is acknowledged and execution
-   starts.
+2. **Assigned -> Executing:** the assignment is delivered and execution starts;
+   no separate acceptance acknowledgement is required.
 3. **Executing -> Completed:** a valid result for the current assignment is
    accepted.
 4. **Assigned or Executing -> Queued:** reconnection grace expires before the
@@ -149,6 +201,9 @@ Agreed transitions include:
    invalidates each outstanding assignment and directs the worker to cancel its
    execution. The job outcome is **Failed (recovery)**, not **Completed**,
    when the result was not already accepted.
+10. **Executing -> Queued:** the conductor accepts a failed execution that is
+    permitted to retry. The retry is queued behind existing work with a new
+    assignment ID and the original job ID.
 
 After conductor restart, assignment validity and in-flight reconciliation rules
 require a defined recovery sequence. The conductor must restore persisted state
@@ -187,15 +242,15 @@ and delivering requester failure notifications remain unresolved.
 ## Requester information
 
 The requester must be informed when a job expires. The TDD also intends
-completion notification and later status/result retrieval. The exact
-notification and delivery acknowledgement mechanisms have not been decided.
+completion notification and later status/result retrieval. Worker-to-conductor
+completion acknowledgement is defined by `ACKNOWLEDGED`, but the exact
+requester notification and delivery acknowledgement mechanisms have not been
+decided.
 
 ## Open questions
 
-- What exact reconnection grace duration should be used, where is it
-  configured, and what is the default?
-- What exact queue-expiry duration should be used, where is it configured, and
-  what is the default?
+- What exact reconnection grace duration should be used?
+- What exact queue-expiry duration should be used?
 - How are reconnection grace and queue expiry evaluated when the conductor
   restarts or workers remain disconnected?
 - What heartbeat interval and timeout rules apply?
@@ -208,8 +263,8 @@ notification and delivery acknowledgement mechanisms have not been decided.
   after expiry, worker loss, conductor restart and reassignment?
 - What makes an assignment valid after reconnect, and how do leases, timeouts
   and reassignment interact?
-- What retry limits and backoff rules apply, and when does an execution
-  failure make the job terminal?
+- What retry backoff rules apply, and what failure details or state transitions
+  determine that a job is terminal?
 - How are assignment IDs and attempt numbers generated and persisted?
 - How long are expired job records and execution history retained?
 
