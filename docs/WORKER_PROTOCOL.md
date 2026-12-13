@@ -6,14 +6,16 @@ implemented protocol contract.
 
 ## Worker model
 
-Workers are independent, long-running processes. They connect to the conductor
-to register and receive work. A worker may disconnect or reconnect without
-interrupting the conductor.
+Workers are independent processes. They communicate with the conductor over
+WebSockets and execute handlers and report assignment outcomes. The protocol is
+independent of the language used to implement a worker.
 
-Workers initiate persistent WebSocket connections to the conductor's configured
-endpoint. JSON is the message format used over that connection. The conductor
-remains responsible for orchestration; workers execute handlers and report
-assignment outcomes.
+The conductor exposes one configured WebSocket endpoint. Each worker establishes
+its own persistent connection to that endpoint. That connection is used for all
+subsequent communication between the worker and the conductor.
+
+Workers are dynamically registered; they do not need to be statically configured
+in the conductor.
 
 ## Message inventory
 
@@ -39,92 +41,151 @@ reported through `COMPLETED` or `FAILED`.
 
 ## Common message envelope
 
-Every message in both directions uses the following envelope:
+Every established message uses the following envelope:
 
-- `messageId`: The identifier of this message.
-- `type`: The message type.
-- `correlationId`: The `messageId` of the request being answered, or `null` for
-  an unsolicited message.
-- `payload`: The message-type-specific data.
+```json
+{
+  "messageId": "...",
+  "type": "...",
+  "correlationId": "0",
+  "payload": {}
+}
+```
+
+The fields are:
+
+- `messageId`: Identifies a message from its sender.
+- `type`: Identifies the message type.
+- `correlationId`: Always a string. `"0"` is reserved to indicate that the
+  message does not correlate to another message; any other value references the
+  `messageId` of the message being answered.
+- `payload`: Contains the message-specific data.
+
+`correlationId` is always present and is never `null` or omitted.
 
 The envelope has no timestamp field. Protocol version negotiation occurs during
 registration, so the negotiated protocol version is not repeated in every
 message envelope.
 
-`correlationId` identifies the message that a response answers; it does not
-establish a global sequence or ordering relationship.
-
-```json
-{
-  "messageId": "worker-123_1",
-  "type": "REGISTER",
-  "correlationId": null,
-  "payload": {}
-}
-```
-
-## Message identification
+## Message identifiers
 
 Worker-originated message IDs use `<workerId>_<number>`. Conductor-originated
-message IDs use `<workerId>c_<number>`. The worker ID and direction marker
-distinguish the sender.
+message IDs for a particular worker use `<workerId>c_<number>`. The `c`
+identifies conductor-originated messages.
 
-Message numbers increment independently for each sender. A sender must not reuse
-a message number. These IDs identify individual messages; they do not imply
-global message ordering.
+Each sender maintains its own incrementing counter. Worker counters do not need
+to persist across restarts. The conductor supplies the next outgoing worker
+message number during registration. Conductor outgoing counters persist.
+Message IDs are unique per sender, not globally. Retransmissions reuse the
+original message ID. Message IDs do not establish global ordering.
 
-Each sender maintains its own outgoing message counter. The worker maintains
-its worker-originated counter, and the conductor maintains its
-conductor-originated counter. During registration, the conductor supplies the
-worker's starting outgoing message number in `REGISTER_ACCEPTED.start`. The
-worker does not need to persist its message counter across restarts.
+### Registration handshake exceptions
 
-The conductor maintains the authoritative persisted records needed to supply
-that worker start value and to continue its own conductor-originated numbering.
+`REGISTER` has no `messageId` because the worker has not yet been assigned an
+identity. It still contains `correlationId: "0"`, `type` and `payload`.
 
-Worker IDs are unique and are not reused during normal operation. A database
-wipe may remove historical worker-ID records and allow the ID space to reset.
+`REGISTER_ACCEPTED` has a conductor-generated message ID using the assigned
+worker ID. `REGISTER_REJECTED` has a conductor-generated message ID using
+`c_<number>` because no worker ID has been established. Both registration
+responses use `correlationId: "0"`.
 
 ## Registration
 
-Workers connect to the orchestrator's configured WebSocket endpoint before
-registration. The endpoint is an orchestrator configuration detail and is not
-part of the shared worker protocol.
+### Connection lifecycle
 
-`REGISTER` is the first application-level message sent over a new connection.
-Workers retry registration periodically until they receive `REGISTER_ACCEPTED`
-or `REGISTER_REJECTED`; the retry interval is an orchestrator or worker
-configuration setting and is not a protocol constant.
+1. A worker connects to the conductor's configured WebSocket endpoint.
+2. The worker sends `REGISTER` as its first application-level message.
+3. The conductor validates the registration and either accepts or rejects it.
+4. If accepted, the existing WebSocket connection becomes the worker's
+   communication channel.
+5. The worker sends its first `HEARTBEAT` after registration is accepted.
+6. The conductor reconciles the worker's reported slots before
+   considering it available for new work.
+
+Workers must not send operational messages before registration is accepted.
+
+A worker reconnects to the same configured endpoint after disconnection.
+Reconnection uses the normal registration process.
+
+A successful registration for an existing worker ID replaces that worker's
+previous connection. An invalid registration must not displace an existing valid
+connection. Messages from a superseded connection are no longer accepted.
+Registering a different worker does not affect existing worker connections.
+
+A worker can send `LEAVING` before intentionally disconnecting. It is a
+courtesy notification, not a requirement for correct disconnect handling;
+heartbeat timeout detection handles cases where it is not received. The
+conductor does not need a special shutdown message. Workers detect conductor
+disconnection and use the normal reconnection process.
+
 `REGISTER_ACCEPTED` confirms registration and provides the worker's assigned or
-retained identity, authentication key, outgoing message counter starting point
-and negotiated protocol version. `REGISTER_REJECTED` terminates that
-registration attempt and provides one or more rejection reasons.
+retained identity, authentication key, next outgoing worker message number and
+negotiated protocol version. `REGISTER_REJECTED` rejects that registration
+attempt and provides one or more rejection reasons.
 
 ### REGISTER
 
-`REGISTER` is a worker-originated message. Its payload contains:
+`REGISTER` is a worker-originated message.
 
-- `jobs`: The job types the worker supports, each accompanied by its previously
-  established acceptance requirements.
-- `count`: The maximum number of jobs the worker can execute concurrently.
-- `id`: The existing worker ID when returning as a previously registered
-  worker.
-- `key`: The existing worker authentication key when returning as a previously
-  registered worker.
-- `versions`: The protocol versions supported by the worker.
-- `passkey`: The orchestrator registration passkey.
+```json
+{
+  "jobs": [
+    {
+      "name": "Image_Resize",
+      "requirements": {
+        "format": {
+          "type": "String",
+          "equals": "PNG"
+        }
+      }
+    }
+  ],
+  "count": 4,
+  "versions": ["1.0", "1.1"],
+  "passkey": "registration-passkey"
+}
+```
 
-The registration describes worker-advertised capability and capacity. The
-conductor independently determines eligibility to receive work. A capability
-is actively available only while its worker is connected and eligible.
+Returning workers additionally supply:
 
-For a **new worker**, `id` and `key` are not yet assigned and should not be
-supplied. The worker uses the orchestrator registration passkey for initial
-registration.
+```json
+{
+  "id": "42",
+  "key": "worker-authentication-key"
+}
+```
 
-For a **returning worker**, `id` and `key` contain the worker's existing values.
-The worker authentication key may remain valid or may require renewal using the
-registration passkey.
+| Field | Type | Requirement |
+|---|---|---|
+| `jobs` | Array of job declarations | Required |
+| `count` | Positive integer | Required |
+| `versions` | Array of version strings | Required |
+| `passkey` | String | Required |
+| `id` | String | Optional; supplied by returning workers |
+| `key` | String | Optional; supplied by returning workers |
+
+Each job declaration contains:
+
+- `name`: the job type identifier.
+- `requirements`: the worker's acceptance criteria for that job type.
+
+The following registration rules apply:
+
+- `jobs` must be non-empty.
+- `count` must be greater than zero.
+- `versions` must be non-empty.
+- New workers omit `id` and `key`.
+- Returning workers supply both `id` and `key`.
+- All workers supply `passkey`.
+- Registration always provides a complete capability and capacity declaration,
+  including on reconnection.
+- Newly supplied declarations replace the worker's previous declarations.
+- Multiple declarations may use the same job type with different acceptance
+  criteria.
+- Identical declarations are silently deduplicated by the conductor.
+- Deduplication does not affect worker capacity.
+- Requirements validation and normalisation follow the existing capability and
+  requirement rules documented elsewhere in this project.
 
 The negotiated protocol version applies only to the current WebSocket
 connection. Reconnecting workers negotiate the protocol version again during
@@ -132,46 +193,33 @@ registration.
 
 ```json
 {
-  "messageId": "worker-123_1",
   "type": "REGISTER",
-  "correlationId": null,
+  "correlationId": "0",
   "payload": {
-    "jobs": {
-      "process_csv": [
-        {
-          "requirements": {
-            "file": {
-              "type": "array",
-              "operator": "contains",
-              "value": "csv"
-            }
+    "jobs": [
+      {
+        "name": "Image_Resize",
+        "requirements": {
+          "format": {
+            "type": "String",
+            "equals": "PNG"
           }
         }
-      ],
-      "resize_image": [
-        {
-          "requirements": {}
-        }
-      ]
-    },
-    "count": 3,
-    "id": null,
-    "key": null,
-    "versions": ["example-version"],
-    "passkey": "configured-passkey"
+      }
+    ],
+    "count": 4,
+    "versions": ["1.0", "1.1"],
+    "passkey": "registration-passkey"
   }
 }
 ```
-
-The example version value is illustrative only; this protocol does not define
-a version-numbering scheme.
 
 Whether and how a worker may update registration or capabilities while
 connected is not yet decided.
 
 ## Requirement and capability matching
 
-Worker capability declarations and submitted job requirements use the same
+Worker capability declarations and submitted Request requirements use the same
 requirement validation and normalisation system.
 
 ### Requirement structure
@@ -226,7 +274,7 @@ without defining a global job-type schema:
 }
 ```
 
-In this example, a submitted job must satisfy one complete declaration.
+In this example, a submitted Request must satisfy one complete declaration.
 It must not be matched merely because one field happens to match.
 
 ### Supported types and operators
@@ -257,8 +305,8 @@ it is supported. Unsupported operators must not be guessed or inferred.
 Matching requires compatibility in both directions:
 
 - Every requirement declared by the worker must be satisfied by the submitted
-  job.
-- Every requirement supplied by the job must correspond to a declaration from
+  Request.
+- Every requirement supplied by the Request must correspond to a declaration from
   the worker.
 - A missing submitted field cannot satisfy a worker requirement.
 - An extra submitted field cannot be accepted when the worker has not declared
@@ -283,7 +331,7 @@ global file schema.
 ### Validation and normalisation
 
 The conductor applies the following validation sequence to capability
-declarations and submitted job requirements:
+declarations and submitted Request requirements:
 
 1. Validate the requirement structure.
 2. Validate declared types and values.
@@ -386,56 +434,91 @@ rebuildable from the original active-worker declarations.
 ### REGISTER_ACCEPTED
 
 `REGISTER_ACCEPTED` is a conductor-originated response to `REGISTER`. Its
-payload contains:
-
-- `key`: The worker authentication key. It is newly generated for a new worker,
-  retained when an existing key is valid, or replaced when an existing key has
-  expired and the worker has successfully authenticated using the registration
-  passkey.
-- `id`: The worker ID assigned to or retained by the worker.
-- `start`: The next message number the worker must use for its outgoing
-  messages.
-- `version`: The protocol version selected by the conductor from the versions
-  supported by both parties.
+agreed payload is:
 
 ```json
 {
-  "messageId": "worker-123c_1",
+  "id": "42",
+  "key": "worker-authentication-key",
+  "start": 1,
+  "version": "1.1"
+}
+```
+
+| Field | Type | Purpose |
+|---|---|---|
+| `id` | String | Assigned or retained worker ID |
+| `key` | String | New or retained worker authentication key |
+| `start` | Integer | Worker's next outgoing message number |
+| `version` | String | Protocol version selected for this connection |
+
+Rules:
+
+- New workers receive a newly assigned ID and key.
+- Returning workers supply their existing worker ID and Worker key to identify
+  their persistent identity.
+- Returning Workers must also supply the correct registration passkey.
+- A valid Worker key may identify and associate the returning Worker with its
+  existing identity and history; it is not the primary access credential.
+- An expired Worker key does not prevent the returning Worker from registering
+  when the registration passkey is valid. The conductor associates the Worker
+  with the existing identity and may issue a replacement key.
+- `start` supplies the worker's next outgoing message number.
+- `version` is the mutually supported protocol version selected by the
+  conductor.
+- Returning Workers must supply a Worker key matching the supplied Worker ID.
+- An incorrect Worker key results in registration rejection, even when the registration passkey is correct.
+- An expired Worker key is accepted for identifying the existing Worker, provided it matches the supplied Worker ID and the registration passkey is valid.
+- An unknown Worker ID is rejected when supplied as an existing identity.
+
+```json
+{
+  "messageId": "42c_1",
   "type": "REGISTER_ACCEPTED",
-  "correlationId": "worker-123_1",
+  "correlationId": "0",
   "payload": {
-    "key": "issued-worker-key",
-    "id": "worker-123",
+    "id": "42",
+    "key": "worker-authentication-key",
     "start": 1,
-    "version": "example-version"
+    "version": "1.1"
   }
 }
 ```
 
 ### REGISTER_REJECTED
 
-`REGISTER_REJECTED` is a conductor-originated response to `REGISTER`. Its
-payload contains `reasons`, a JSON dictionary or collection of rejection
-reasons. Each reason has a machine-readable identifier and a human-readable
-explanation.
-
-Multiple reasons may be returned in one response. Registration rejection uses
-this ordinary message response mechanism rather than a separate error protocol.
+`REGISTER_REJECTED` is a conductor-originated response to `REGISTER`. Its agreed
+payload is:
 
 ```json
 {
-  "messageId": "worker-123c_1",
+  "reasons": [
+    {
+      "code": "INVALID_PASSKEY",
+      "message": "The supplied registration passkey is invalid."
+    }
+  ]
+}
+```
+
+Rules:
+
+- `reasons` is a collection of rejection reasons.
+- Multiple reasons may be supplied.
+- Each reason should contain a machine-readable identifier and a human-readable
+  explanation.
+- Exact rejection codes are not yet exhaustive and can be established separately.
+
+```json
+{
+  "messageId": "c_1",
   "type": "REGISTER_REJECTED",
-  "correlationId": "worker-123_1",
+  "correlationId": "0",
   "payload": {
     "reasons": [
       {
-        "code": "invalid_passkey",
-        "explanation": "The provided orchestrator registration passkey is invalid."
-      },
-      {
-        "code": "no_compatible_protocol_version",
-        "explanation": "The worker and conductor have no mutually supported protocol version."
+        "code": "INVALID_PASSKEY",
+        "message": "The supplied registration passkey is invalid."
       }
     ]
   }
@@ -446,7 +529,7 @@ this ordinary message response mechanism rather than a separate error protocol.
 
 Workers may connect and disconnect without stopping the conductor. A
 disconnection withdraws that worker's capabilities from active matching. It
-does not delete submitted jobs or execution history.
+does not delete submitted Requests or execution history.
 
 A successful registration using an existing worker ID replaces that worker's
 previous WebSocket connection. Registering a different worker does not disturb
@@ -468,11 +551,11 @@ connections. The conductor selects workers using their advertised capabilities,
 accepted requirements and available capacity. Workers are expected to execute
 assignments that fall within their advertised capabilities.
 
-Assignment IDs identify individual assignments, while attempt numbers
-distinguish execution attempts. The conductor is authoritative over assignment
-ownership and job state. Worker reports, including reports submitted after
+Assignment IDs identify individual Assignments, while attempt numbers
+distinguish execution attempts. The conductor is authoritative over Assignment
+ownership and Request state. Worker reports, including reports submitted after
 reconnection, are accepted only when the assignment remains valid. A stale
-assignment cannot overwrite or complete a job that has been reassigned.
+Assignment cannot overwrite or complete a Request that has been reassigned.
 
 Disconnection alone does not mean that an assignment or job has failed.
 Unfinished work may continue after reconnection if the conductor determines
@@ -480,166 +563,410 @@ that the assignment remains valid.
 
 ## HEARTBEAT
 
-`HEARTBEAT` is a one-way worker-originated message. It has no dedicated
-response.
+`HEARTBEAT` is a periodic, one-way worker-originated status report. It is not
+ping/pong and has no dedicated response. It reports the state of every execution
+slot so the conductor can monitor liveness and reconcile assignments.
 
-Its payload reports the worker's current execution state:
+Its payload contains:
 
-- `activeJobs`: The number of currently active jobs.
-- `assignments`: The currently active assignments.
+- `slots`: the worker's complete collection of execution slots.
+- `newKey`: Optional worker replacement authentication key. It is included
+  only while a key replacement is pending.
 
-Each entry in `assignments` contains:
+Each slot contains:
 
-- `jobId`: The job identifier.
-- `assignmentId`: The assignment identifier.
-- `status`: The worker's current assignment status.
+- `status`: the current state of that individual slot.
+- `metrics`: a required collection, which may be empty.
 
-The worker reports only currently active assignments. It does not maintain or
-report historical assignments or completed jobs.
+Slots with an assignment also contain `requestId` and `assignmentId`.
+
+Slot statuses are:
+
+- `WAITING`: The slot is available and waiting for an assignment.
+- `WORKING`: The slot has an assignment and is preparing to execute it or
+  actively executing it.
+- `CANCELLING`: The slot has received a cancellation instruction and is in the
+  process of stopping its assignment.
+
+A worker reports every slot, including waiting slots. The number of reported
+slots corresponds to the worker's registered capacity (`count`). Completed and
+failed assignments are removed from the slot collection and reported through
+their dedicated protocol messages.
+
+`metrics` is present for every slot regardless of status. Its internal structure
+and specific metric definitions remain deferred to future monitoring design.
+
+Example with occupied and waiting slots:
 
 ```json
 {
   "messageId": "worker-123_5",
   "type": "HEARTBEAT",
-  "correlationId": null,
+  "correlationId": "0",
   "payload": {
-    "activeJobs": 2,
-    "assignments": [
+    "newKey": "worker-replacement-authentication-key",
+    "slots": [
       {
-        "jobId": "job-456",
-        "assignmentId": "assignment-789",
-        "status": "WORKING"
+        "status": "WORKING",
+        "metrics": {},
+        "requestId": "request-456",
+        "assignmentId": "assignment-789"
       },
       {
-        "jobId": "job-457",
-        "assignmentId": "assignment-790",
-        "status": "WAITING"
+        "status": "CANCELLING",
+        "metrics": {},
+        "requestId": "request-457",
+        "assignmentId": "assignment-790"
+      },
+      {
+        "status": "WAITING",
+        "metrics": {}
+      },
+      {
+        "status": "WAITING",
+        "metrics": {}
       }
     ]
   }
 }
 ```
 
-Worker-reported assignment statuses are:
+Idle-worker example:
 
-- `WAITING`: The assignment was received, but execution has not started.
-- `WORKING`: The assignment is actively executing.
-- `CANCELLING`: Cancellation was received, but execution has not finished
-  stopping.
-
-Completed and failed jobs are reported through their own messages and are
-removed from the active assignment list.
+```json
+{
+  "messageId": "worker-123_6",
+  "type": "HEARTBEAT",
+  "correlationId": "0",
+  "payload": {
+    "slots": [
+      {
+        "status": "WAITING",
+        "metrics": {}
+      },
+      {
+        "status": "WAITING",
+        "metrics": {}
+      },
+      {
+        "status": "WAITING",
+        "metrics": {}
+      },
+      {
+        "status": "WAITING",
+        "metrics": {}
+      }
+    ]
+  }
+}
+```
 
 The conductor uses heartbeat reports to:
 
 - Monitor worker liveness.
-- Update its view of worker execution status.
 - Reconcile reported assignments against authoritative assignment records.
 - Detect invalid or stale assignments and issue cancellation instructions.
 
-Worker responsiveness is monitored through heartbeat timeouts and connection
-health. There is no dedicated heartbeat-response message.
+Worker-reported state is informational for reconciliation, not authoritative
+truth; conductor records remain authoritative. Worker responsiveness is
+monitored through heartbeat timeouts and connection health. Heartbeat interval,
+timeout and reconnection grace period are orchestrator configuration settings,
+not protocol constants. Heartbeats do not independently trigger scheduling
+checks.
 
 ## CANCEL
 
-`CANCEL` is a conductor-originated message. Its payload identifies the
-assignment to cancel with `assignmentId`.
+`CANCEL` is a conductor-to-worker message. Its payload is:
+
+| Field | Type | Purpose |
+|---|---|---|
+| `assignmentId` | String | Identifies the particular assignment attempt to cancel |
 
 ```json
 {
   "messageId": "worker-123c_4",
   "type": "CANCEL",
-  "correlationId": null,
+  "correlationId": "0",
   "payload": {
     "assignmentId": "assignment-789"
   }
 }
 ```
 
-The assignment ID is required because the same job may be assigned to the same
-worker more than once, and a job ID alone cannot distinguish those executions.
+The assignment ID is required because the same Request may be assigned to the same
+worker more than once. `requestId` identifies the individual Request;
+`assignmentId` identifies the particular execution attempt.
 
 On receiving `CANCEL`, the worker behaves as follows:
 
 - If the assignment is active, begin cancellation.
 - If it is already cancelling, ignore duplicate cancellation instructions.
 - If it is no longer active, do nothing.
-- Once cancellation completes, remove the assignment from the active assignment
-  list.
+- Cancellation is cooperative: the worker is responsible for stopping the
+  execution.
+- Once cancellation completes, move the affected slot to `WAITING` and remove
+  its assignment fields.
 
 No separate cancellation acknowledgement is required. The next heartbeat
-naturally shows that the assignment is no longer active.
+naturally reports the slot as `WAITING`.
+
+The conductor independently invalidates assignments it decides to cancel or
+reassign. Cancellation cooperation does not determine validity. Results from
+invalidated assignments must not be accepted as authoritative. Cancellation
+itself does not trigger a scheduling check.
 
 ## ASSIGN
 
-`ASSIGN` is a conductor-originated message. It identifies the job and assignment
-and supplies the worker with the job type and input payload. The established
-payload fields are:
+`ASSIGN` is a conductor-to-worker message. Its payload contains:
 
-- `jobId`: The original job identifier.
-- `assignmentId`: The identifier for this assignment attempt.
-- `jobType`: The type of work to execute.
-- `payload`: The input payload for the worker.
+| Field | Type | Purpose |
+|---|---|---|
+| `requestId` | String | Identifies the original Request |
+| `assignmentId` | String | Identifies this particular execution attempt |
+| `jobType` | String | Identifies the operation the worker must perform |
+| `requirements` | Opaque object | The actual original requirements supplied by the requester |
 
-An assignment is accepted by executing it; no separate assignment acceptance
-message is required.
+```json
+{
+  "messageId": "worker-123c_5",
+  "type": "ASSIGN",
+  "correlationId": "0",
+  "payload": {
+    "requestId": "request-456",
+    "assignmentId": "assignment-789",
+    "jobType": "image_resize",
+    "requirements": {}
+  }
+}
+```
+
+`requestId` identifies the individual Request. `assignmentId` identifies a
+particular attempt to execute that request. Each retry receives a new
+`assignmentId` while retaining the original `requestId`. `requirements` is the
+actual job specification; it is not unrelated metadata and no separate `input`
+field is used.
+
+The worker is expected to execute a received assignment. There is no separate
+assignment acceptance or rejection message. The worker may send `FAILED` if it
+cannot execute the assignment, including when a local operational problem
+prevents execution.
+
+When a duplicate `ASSIGN` arrives, the worker checks the incoming
+`assignmentId` against its current assignments:
+
+- If that assignment is already active, the worker discards the duplicate.
+- Otherwise, the worker accepts the assignment and begins execution.
+- The worker reports its current assignments through `HEARTBEAT`.
+- If the conductor believes an assignment should be active but it is absent
+  from the worker's heartbeat, the conductor may resend `ASSIGN`.
+
+Existing authoritative assignment validation and reconciliation rules continue
+to apply.
 
 ## COMPLETED
 
-`COMPLETED` is a worker-originated message. Its established payload fields are:
+`COMPLETED` is a worker-to-conductor message. Its payload contains:
 
-- `assignmentId`: The assignment that produced the result.
-- `result`: The result payload returned to the conductor.
+| Field | Type | Purpose |
+|---|---|---|
+| `requestId` | String | Identifies the original Request |
+| `assignmentId` | String | Identifies the execution attempt that produced the result |
+| `result` | Opaque | Result payload intended for the requester |
+
+```json
+{
+  "messageId": "worker-123_8",
+  "type": "COMPLETED",
+  "correlationId": "0",
+  "payload": {
+    "requestId": "request-456",
+    "assignmentId": "assignment-789",
+    "result": {}
+  }
+}
+```
+
+The conductor validates both identifiers and checks whether the assignment is
+still authoritative. If valid, the conductor records the outcome and makes the
+result available to the requester according to the result-retention and delivery
+rules.
 
 ## FAILED
 
-`FAILED` is a worker-originated message. Its established payload fields are:
+`FAILED` is a worker-to-conductor message. Its payload contains:
 
-- `assignmentId`: The assignment that failed.
-- `failure`: Worker-supplied failure information.
+| Field | Type | Purpose |
+|---|---|---|
+| `requestId` | String | Identifies the original Request |
+| `assignmentId` | String | Identifies the failed execution attempt |
+| `failure` | Opaque, optional | Worker-supplied failure information |
 
-The conductor treats `failure` as opaque. It does not interpret or diagnose
-worker failure details. Retry decisions belong to the conductor.
+```json
+{
+  "messageId": "worker-123_9",
+  "type": "FAILED",
+  "correlationId": "0",
+  "payload": {
+    "requestId": "request-456",
+    "assignmentId": "assignment-789",
+    "failure": {}
+  }
+}
+```
 
-Each retry is a new assignment and receives a new `assignmentId` while retaining
-the original `jobId`. Jobs that fail and are permitted to retry return to the
+The conductor does not interpret or classify `failure`. It owns retry decisions.
+A failed Assignment does not necessarily mean that the overall Request has failed.
+
+Each retry is a new Assignment and receives a new `assignmentId` while retaining
+the original `requestId`. Requests that fail and are permitted to retry return to the
 back of the main queue. The retry limit is configurable at orchestrator startup
 and is not a fixed protocol constant.
 
+If retries are exhausted, the job ultimately fails and the requester is
+notified according to the lifecycle rules.
+
 ## ACKNOWLEDGED
 
-`ACKNOWLEDGED` is a conductor-originated response to `COMPLETED`. It identifies
-the completed assignment using `assignmentId`.
+`ACKNOWLEDGED` is a conductor-to-worker message sent in response to receiving
+`COMPLETED`, `FAILED`, or a heartbeat containing a pending worker key
+replacement.
 
-Workers retain pending completion results until they receive `ACKNOWLEDGED`.
-The worker retransmits `COMPLETED` on the heartbeat interval until an
-acknowledgement is received. The conductor validates the assignment and stores
-the result before sending `ACKNOWLEDGED`.
+### Assignment outcome acknowledgement
 
-If acknowledgement is lost, the worker may retransmit `COMPLETED`. The conductor
-acknowledges retransmission for an assignment whose result is already stored
-without treating that retransmission as a new completion.
+Its assignment-outcome payload contains:
+
+| Field | Type | Purpose |
+|---|---|---|
+| `requestId` | String | Identifies the original Request |
+| `assignmentId` | String | Identifies the execution attempt |
+
+```json
+{
+  "messageId": "worker-123c_6",
+  "type": "ACKNOWLEDGED",
+  "correlationId": "worker-123_8",
+  "payload": {
+    "requestId": "request-456",
+    "assignmentId": "assignment-789"
+  }
+}
+```
+
+The acknowledgement tells the worker that the outcome message was received and
+handled, allowing the worker to discard its pending outcome. It confirms receipt
+and handling, not necessarily acceptance as the authoritative result.
+
+If the assignment has been invalidated, superseded or otherwise rejected, the
+conductor discards the outcome but still sends `ACKNOWLEDGED`. No independent or
+unsolicited acknowledgement is sent.
 
 There is no generic acknowledgement mechanism for every message.
 
 ### Completion replacement and delivery
 
-If multiple valid results arrive for the same still-valid assignment before
-delivery to the requester, the newest result replaces the previously stored
-result. Once the result has been delivered to the requester, later results for
-that assignment are discarded.
+Outcome retransmission uses the same reliability behaviour for `COMPLETED` and
+`FAILED`:
 
-Results from invalidated or superseded assignments are always discarded.
+1. The worker sends its outcome.
+2. The conductor validates and handles it.
+3. The conductor sends `ACKNOWLEDGED`.
+4. The worker discards its pending outcome after receiving the acknowledgement.
+5. If the acknowledgement is lost, the worker retransmits the original outcome
+   using the same `messageId`.
+6. The conductor recognises that the assignment outcome has already been handled
+   and sends `ACKNOWLEDGED` again.
+
+Normal acknowledgement handling means the worker stops retransmitting after the
+first successful acknowledgement. Retransmitted outcomes do not use a generic
+retry message.
+
+Duplicate outcomes for the same still-valid assignment may replace the previously
+stored outcome if the requester has not yet received it. Once the result has
+been delivered to the requester, subsequent outcomes for that assignment are
+discarded. Outcomes from invalidated or superseded assignments are always
+discarded.
+
+### Worker key-rotation acknowledgement
+
+The key-rotation acknowledgement uses `passwordRotated` to indicate that the
+replacement key was accepted. It does not contain `requestId` or `assignmentId`.
+Its `correlationId` references the heartbeat message that carried the pending
+replacement key.
+
+Example:
+
+```json
+{
+  "messageId": "worker-123c_7",
+  "type": "ACKNOWLEDGED",
+  "correlationId": "worker-123_10",
+  "payload": {
+    "passwordRotated": true
+  }
+}
+```
+
+The conductor generates replacement worker keys. It stores the replacement key
+hash before providing the replacement key to the worker. The existing active key
+remains valid while the replacement is pending, and rotation does not require
+the worker to register again.
+
+The worker includes `newKey` in `HEARTBEAT` and continues including it in every
+subsequent heartbeat until it receives
+`ACKNOWLEDGED.passwordRotated`.
+
+Once the conductor successfully validates the pending key, it updates the
+database, promotes the replacement key to active, and invalidates the old key.
+Only after the database update succeeds does the conductor send
+`ACKNOWLEDGED` with `passwordRotated`.
+
+If that acknowledgement is lost, the worker continues including `newKey` in
+every heartbeat. The conductor recognises that the key has already been promoted
+and sends `ACKNOWLEDGED` again rather than treating the replacement as invalid.
+
+Once the worker receives `ACKNOWLEDGED.passwordRotated`, it stops including
+`newKey` in subsequent heartbeats.
+
+`newKey` is the pending worker authentication key used for key rotation.
+`passkey` is the orchestrator registration credential supplied by `REGISTER`.
+The two fields are distinct.
+
+No heartbeat response mechanism or separate key-rotation message type is added.
+
+## Result retention
+
+Results are stored with a fixed expiry measured from completion. The conductor
+attempts delivery to the requester. The requester can query Request status and
+retrieve the result while it remains retained.
+
+Successful delivery retains the result for approximately one additional minute.
+This period is provisional and configurable, not an immutable protocol constant.
+Failed delivery does not extend the expiry. Retrieval does not reset the expiry.
+Expired result payloads are deleted regardless of whether they were collected.
+Request records and historical outcome information remain available after the result
+payload expires.
 
 ## LEAVING
 
-`LEAVING` is a worker-originated message sent when the worker intentionally
-disconnects. Its payload is empty.
+`LEAVING` is a worker-to-conductor message sent to indicate that the worker is
+intentionally disconnecting. Its payload is empty:
+
+```json
+{
+  "messageId": "worker-123_7",
+  "type": "LEAVING",
+  "correlationId": "0",
+  "payload": {}
+}
+```
 
 On receiving `LEAVING`, the conductor removes the worker's advertised
-capabilities from active availability and treats the worker as disconnected.
-No complicated acknowledgement is required. If `LEAVING` is lost, normal
-heartbeat timeout handling detects the disconnection.
+capabilities and capacity from active availability and treats the worker as
+disconnected. Historical worker identity and records remain preserved. No
+separate deregistration handshake or acknowledgement is required.
+
+If `LEAVING` is lost or is never received, normal heartbeat timeout and
+connection-health handling eventually detects the disconnection.
 
 ## Protocol negotiation
 
@@ -653,6 +980,10 @@ rejects registration with `REGISTER_REJECTED`.
 
 The negotiated protocol version applies only to the current WebSocket
 connection. A reconnecting worker negotiates again from the versions it supports.
+Every new connection performs version negotiation again.
+
+Versions use the `X.x` format. A major version change (`X`) is not
+backwards-compatible. A minor version change (`x`) is backwards-compatible.
 
 ## Authentication and key lifecycle
 
@@ -660,33 +991,51 @@ The protocol distinguishes two credential types with separate responsibilities.
 
 ### Orchestrator registration passkey
 
-- It is a shared credential configured for the orchestrator.
-- It is required for initial worker registration.
-- It is required when an expired worker key needs to be renewed.
-- It represents the common security dependency for admitting workers to the
-  orchestrator.
-
-Credentials must be supplied through environment configuration and must not be
-committed to source control.
+- The registration passkey is the actual security credential.
+- Every registration requires the correct orchestrator registration passkey,
+  including registrations from returning Workers.
+- A new worker supplies the registration passkey and does not supply an existing
+  worker identity.
+- A returning worker supplies its existing worker ID, Worker key and the
+  registration passkey.
+- A Worker key identifies a persistent Worker identity and its historical
+  Assignments and statistics. Possession of a Worker key without the registration
+  passkey does not grant registration or conductor access.
+- The passkey is generated by the conductor using a cryptographically secure
+  random generator.
+- The passkey has 256 bits of entropy.
+- The operator can copy the generated passkey into worker configuration.
+- The conductor stores a hash rather than the original passkey.
+- Argon2id is the preferred passkey hashing algorithm.
+- The passkey must not be committed to source control.
 
 ### Worker authentication key
 
-- It is unique to each worker.
-- It is issued by the conductor.
-- It authenticates a returning worker and preserves that worker's identity.
-- It may expire based on its creation time, subject to orchestrator
-  configuration.
-- A valid key is retained when the worker reconnects.
-- An expired key is replaced after the worker successfully authenticates using
-  the orchestrator registration passkey.
-- A replacement key is considered confirmed only when the worker subsequently
-  proves possession of it by using it to authenticate.
+- New workers receive a newly assigned worker ID and authentication key.
+- A returning worker supplies its existing Worker key so the conductor can
+  associate it with the existing persistent identity and history.
+- A valid registration passkey is required regardless of Worker key validity or
+  expiry.
+- Expired Worker keys do not prevent a returning Worker from registering under
+  its existing identity when the registration passkey is valid.
+- Worker-key expiry and rotation provide credential hygiene and identity
+  continuity; they are not the primary security mechanism.
+- If a replacement key was lost in transit or not successfully activated, the
+  returning Worker can register again with its existing identity information
+  and the registration passkey so the conductor can issue another replacement
+  key.
+- The Worker does not create a new identity merely because its key expired or a
+  replacement was lost.
+- A worker choosing to register without existing identity information registers
+  as a new identity and receives a new worker ID.
+- Authentication keys are generated by the conductor using a cryptographically
+  secure random generator.
+- Authentication keys have 256 bits of entropy.
+- The conductor stores a SHA-256 hash of each worker key rather than the original
+  key.
+- Worker keys are verified using constant-time comparison.
 
-The conductor should store an appropriate verifier for worker keys rather than
-unnecessarily storing raw credentials.
-
-Exact key-storage implementation, encryption algorithms, passkey rotation and
-credential expiry duration are not defined by this protocol.
+Production communication uses secure WebSockets (`wss://`).
 
 ## Orchestrator configuration
 
@@ -708,13 +1057,6 @@ The following protocol details are intentionally unresolved:
 
 - Can registration and capabilities change while connected, and if so, how
   are registration changes and capacity updates sent, validated and applied?
-- Exact field definitions for `ASSIGN.jobType` and `ASSIGN.payload`, including
-  whether payload typing is standardized or opaque.
-- Exact field definitions for `FAILED.failure`, including whether it is a
-  structured object or opaque data.
-- Exact field definition for `ACKNOWLEDGED.assignmentId`; the assignment ID
-  name is established but the exact envelope/payload representation needs
-  formal schema review.
 - How are completion and cancellation correlated with assignment identifiers,
   generations and stale reports?
 - How does the conductor establish that an assignment remains valid, including
@@ -728,20 +1070,21 @@ The following structures are already specified at the behavioral and field level
 - The common message envelope and message counter conventions.
 - `REGISTER`, `REGISTER_ACCEPTED` and `REGISTER_REJECTED` payload fields shown
   in this document.
-- `HEARTBEAT` payload fields: `activeJobs`, `assignments`, `jobId`,
-  `assignmentId` and `status`.
+- `HEARTBEAT` payload fields: `slots`, `status`, `metrics`, `requestId`,
+  `assignmentId`, and optional `newKey`.
 - `CANCEL.payload.assignmentId`.
-- `ASSIGN.payload.jobId`, `assignmentId`, `jobType` and `payload`.
-- `COMPLETED.payload.assignmentId` and `result`.
-- `FAILED.payload.assignmentId` and `failure`.
-- `ACKNOWLEDGED.payload.assignmentId`.
+- `ASSIGN.payload.requestId`, `assignmentId`, `jobType` and `requirements`.
+- `COMPLETED.payload.requestId`, `assignmentId` and `result`.
+- `FAILED.payload.requestId`, `assignmentId` and optional `failure`.
+- `ACKNOWLEDGED` assignment acknowledgements: `payload.requestId` and
+  `payload.assignmentId`.
+- `ACKNOWLEDGED` key-rotation acknowledgements:
+  `payload.passwordRotated`.
 - `LEAVING.payload` as an empty payload.
 
-Exact formal JSON schemas, validation rules and wire encodings for these
-structures may still require implementation specification. In particular,
-`ASSIGN.payload`, `ASSIGN.jobType`, `FAILED.failure` and the exact JSON shape of
-failure and result data remain open; this document does not infer additional
-fields.
+Exact formal JSON validation rules and wire encodings for these structures may
+still require implementation specification. The result and failure payloads
+remain opaque; this document does not infer additional fields.
 
 ## Related documents
 
