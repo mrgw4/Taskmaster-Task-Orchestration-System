@@ -28,7 +28,7 @@ A Job is a persistent definition of an operation type. It contains:
 - A unique name identifying the operation type.
 - An optional, manually supplied description.
 
-No additional permanent Job metadata is established.
+No additional permanent Job metadata is established though aditional workers can add to the requirements asociated with a given job.
 
 ### Job requirements
 
@@ -37,6 +37,7 @@ table. Each requirement belongs to one Job and contains:
 
 - A requirement name.
 - A requirement type.
+- Whether the requirement is mandatory.
 
 Similar requirements belonging to different Jobs are separate records, even
 when their names and types match.
@@ -44,11 +45,9 @@ when their names and types match.
 Usage counts can be derived from Requests that reference the Job. They are not
 independent permanent Job metadata.
 
-Requirement mandatory status is determined from the currently known worker
-declarations. It is not permanent metadata of a Job. Matching and validation
-rules are defined in the worker protocol and architecture documents.
-If no relevant Worker declarations are currently available, mandatory status
-is unknown rather than inferred from an empty catalogue.
+Job requirements are accumulated and updated as Workers register their declarations. The stored Job definition reflects the requirements known for that Job, including requirement names, types and mandatory status.
+
+Requirement mandatory status is derived from the current and previous Worker declarations. Changes in the active Worker fleet may therefore change the mandatory status of a requirement without removing its stored metadata.
 
 ## Requests
 
@@ -154,7 +153,7 @@ these rules:
 
 Result payloads and output-file contents are subject to a retention period measured from Assignment completion. The retention period is fixed and is not reset by retrieval.
 
-Successful delivery extends retention by approximately one additional minute. Failed delivery does not extend the expiry. The exact retention period and extension remain configurable implementation details.
+Failed delivery does not extend the expiry. The exact retention period and extension remain configurable implementation details.
 
 When the retention period expires, actual result contents are deleted whether or not the requester has collected them. Any result summaries and output-file metadata, along with historical Assignment information, remain available permanently.
 
@@ -199,7 +198,7 @@ cryptographically secure random generator with 256 bits of entropy.
 The active credential and any pending replacement credential are distinguished
 conceptually:
 
-- `activeKeyHash` identifies the currently valid credential.
+- `activeKeyHash` identifies the Worker authentication key currently associated with the Worker identity.
 - `activeKeyExpiry` records the expiry of that issued active credential.
 - `pendingReplacementKeyHash` identifies a replacement credential awaiting
   heartbeat validation.

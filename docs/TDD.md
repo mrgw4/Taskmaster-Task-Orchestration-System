@@ -131,8 +131,12 @@ For example:
       "requirements": {
         "record_count": {
           "type": "integer",
-          "operator": "lessThanOrEqual",
-          "value": 10000
+          "operators": [
+            {
+              "operator": "lessThanOrEqual",
+              "value": 10000
+            }
+          ],
         }
       }
     },
@@ -243,6 +247,8 @@ capabilities or capacity require the worker to register again; heartbeats do
 not modify declarations. Requirement validation and normalisation follow the
 capability and requirement rules, while the exact internal implementation
 remains open.
+
+Job definitions and their associated requirement metadata are persistent. As Workers register their capability declarations, the conductor accumulates and updates the requirements associated with each Job, including requirement names, types and mandatory status. Mandatory status is derived from the current and previous Worker declarations. This metadata remains stored even when Workers disconnect. It is distinct from the runtime fleet capability catalogue, which is derived from the declarations of currently connected Workers and is used to determine which Jobs the active fleet can potentially accept.
 
 ### 4.5 Database
 
@@ -382,6 +388,8 @@ Requests have configurable expiry conditions for queue waiting. Completed-result
 
 The precise state machine, expiry conditions and permitted transitions are described at a high level in [the job lifecycle specification](./JOB_LIFECYCLE.md); unresolved mechanics remain marked as open questions there.
 
+When a Request is submitted, the conductor first validates the supplied requirements against the stored definition of the requested Job. It then normalises the requirements and checks the resulting specification against the runtime fleet capability catalogue. This precheck determines whether the active fleet has a potential capability match; it does not check current Worker availability or execution capacity. Requests that pass the applicable checks can be accepted into the queue, with actual Worker eligibility and capacity evaluated when scheduling occurs.
+
 ## 7. Persistence and Result Retention
 
 ### 7.1 Persistent Requests
@@ -429,16 +437,16 @@ The intended policy is:
 - The conductor attempts to deliver the result to the requester.
 - The requester can retrieve the result through a status check while it remains available.
 - Successful initial delivery does not remove the result immediately.
-- Result retention duration is an orchestrator configuration setting.
+- Result retention duration is an orchestrator configuration setting through a multiplier of replyAfter polling time.
 - Failed delivery does not extend the result's expiry.
 - Retrieving a result does not reset its expiry.
 - Expired result payloads are deleted regardless of whether they have been collected.
-- Successful delivery retains the result for approximately one additional minute.
-  This period is provisional and configurable.
 
 The Request record itself remains after the result payload is removed.
 
 The system should distinguish between a Request being completed and its result still being available.
+
+When a Worker reports an Assignment outcome, the conductor validates it against the authoritative Request and Assignment records. An ACKNOWLEDGED response confirms that the conductor has handled the outcome message; it does not indicate that the requester has received or collected the result. The requester retrieves the Request's current status and, when available, its result or failure information through the HTTP API. Result retention is governed separately by the configured retention policy and is not extended by retrieval or delivery attempts.
 
 ### 7.3 Cleanup
 
