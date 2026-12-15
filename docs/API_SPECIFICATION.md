@@ -1,4 +1,5 @@
 # Requester-facing API specification
+## Summary
 
 This document defines the initial HTTP API between applications and the
 conductor. It does not define the Worker WebSocket protocol. Worker registration
