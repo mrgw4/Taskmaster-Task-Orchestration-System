@@ -38,11 +38,11 @@ Related project rules are maintained in [the data model](./DATA_MODEL.md),
 
 ### `GET /jobs`
 
-Lists Jobs that are currently represented through the active Worker fleet.
+Lists Jobs currently and previously supported by the Worker fleet. Job names and requirement metadata are retrieved from the conductor's stored Job definitions.
 
 The response is structured JSON. Each Job entry includes the Job name and the
 requirements currently known for that Job. A requirement includes its name,
-declared type, and mandatory status. Lists Jobs currently supported by the active Worker fleet. Job names and requirement metadata are retrieved from the conductor's stored Job definitions.
+declared type, and mandatory status. 
 
 Success: `200 OK`
 
@@ -77,7 +77,7 @@ Relevant errors:
 
 - `401 Unauthorized` or `403 Forbidden` when requester authentication is
   configured and the requester is not authorized.
-- `503 Service Unavailable` when the fleet catalogue is temporarily unavailable.
+- `503 Service Unavailable` when the stored Job data is temporarily unavailable.
 
 ### `GET /jobs/{jobName}`
 
@@ -88,10 +88,11 @@ human-readable descriptions.
 
 Multiple Workers may advertise different acceptance criteria for the same Job.
 This endpoint represents the fleet's consolidated acceptance possibilities,
-derived from active Worker declarations. Consolidation is an index and is not
-proof that one individual Worker can execute a particular Request. Actual
-validation and Assignment eligibility continue to use the strict, complete
-original Worker declarations.
+derived from active Worker declarations. The conductor uses these consolidated
+checks to validate submitted Requests without evaluating every Worker
+declaration individually. Original Worker declarations remain the source of
+truth when determining which individual Workers are eligible to execute a
+Request.
 
 Success: `200 OK`
 
@@ -172,13 +173,21 @@ Request's requirements:
 
 Before accepting the Request, the conductor:
 
-1. Validates and normalises the submitted requirements.
-2. Performs a fleet capability precheck using the Job type and requirements.
-3. Persists and enqueues the Request only when submission is accepted.
+1. Validates the submitted requirements against the Job's current consolidated
+   validation checks and normalises the requirements.
+2. Checks whether any currently waiting Worker can perform the Request, using
+   the original Worker declarations to determine eligibility.
+3. Persists the accepted Request and either assigns it immediately to a suitable
+   waiting Worker or adds it to the queue if no suitable Worker is currently
+   available.
 
-The precheck is only a potential-match check. It does not require an idle Worker
-or currently available execution capacity. An accepted Request does not guarantee
-that a suitable Worker is currently connected.
+A Request can only pass validation if the active Worker fleet has the capability
+to handle it. However, this does not guarantee that a suitable Worker is
+currently available to execute it.
+
+Requests that cannot be assigned immediately remain queued. When a Worker
+finishes its current Assignment, the conductor checks the queue and can assign
+an eligible queued Request to that Worker.
 
 Success: `202 Accepted`
 
@@ -234,7 +243,6 @@ Example while running:
   "requestId": "request-123",
   "status": "RUNNING",
   "replyAfter": 30,
-  "result": null
 }
 ```
 
@@ -259,7 +267,7 @@ Example after failure:
   "status": "FAILED",
   "replyAfter": 30,
   "failure": {
-    "reason": "queue expiry"
+    "reason": "Worker execution failed",
   }
 }
 ```
@@ -297,26 +305,24 @@ Relevant errors:
 
 ### `DELETE /requests/{requestId}`
 
-Requests cancellation of the identified Request. The `requestId` belongs in the
-URL path; this endpoint has no request body.
+The conductor handles cancellation as follows:
 
-The cancellation behavior is subject to the existing lifecycle rules:
+- It checks whether the Request has an assigned Worker.
+- If a Worker is assigned, the conductor sends that Worker a `CANCEL`
+  message identifying the Assignment.
+- The Request is removed from the queue and its metadata records that
+  it was cancelled.
+- If no Worker is assigned, the Request is simply removed from the
+  queue and its metadata records the cancellation.
+- If the Request's result is already available, cancellation fails.
 
-- Cancellation is cooperative for a Worker, but invalidation by the conductor is
-  authoritative.
-- An outstanding invalidated Assignment becomes `CANCELED`.
-- A stale Worker result must not complete or overwrite the Request.
-- A retry or reassignment is not a basis for marking an earlier outstanding
-  Assignment `CANCELED`; invalidation or supersession is.
-- Cancellation must not introduce a new persistent Request status.
+The conductor's invalidation of an Assignment is authoritative.
+An invalidated Assignment is recorded as `CANCELED`, and any subsequent
+result from it is rejected.
 
-The existing persistent statuses remain `QUEUED`, `RUNNING`, `SUCCEEDED`, and
-`FAILED`. The existing lifecycle documents do not establish how a requester
-sees or represents cancellation of a QUEUED or RUNNING Request. In particular,
-whether cancellation transitions a Request to `FAILED` with a cancellation
-failure reason, remains `QUEUED` or `RUNNING` until terminal handling, or uses
-another established mechanism is unresolved. This API does not invent a
-`CANCELED`, `ABANDONED`, or `TIMED_OUT` Request status.
+Cancellation does not introduce a new persistent Request status. The
+existing Request statuses remain `QUEUED`, `RUNNING`, `SUCCEEDED`,
+and `FAILED`.
 
 Possible HTTP responses are:
 

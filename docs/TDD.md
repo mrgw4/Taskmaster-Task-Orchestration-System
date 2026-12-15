@@ -119,9 +119,9 @@ Workers are independent, long-running processes. They may connect to and disconn
 
 ### 4.4 Worker Capabilities
 
-Workers advertise the job types they can perform and the conditions under which they accept those jobs.
+Workers advertise the Job types they can perform and the conditions under which they accept those Jobs. Each entry in `jobs` represents an individual capability declaration. A Worker may advertise the same Job multiple times with different requirements, providing alternative acceptance criteria.
 
-For example:
+For example, a Worker might register with the following declarations:
 
 ```json
 {
@@ -136,7 +136,7 @@ For example:
               "operator": "lessThanOrEqual",
               "value": 10000
             }
-          ],
+          ]
         }
       }
     },
@@ -151,116 +151,55 @@ For example:
 }
 ```
 
-Returning workers additionally supply `id` and `key`. New workers omit those
-optional fields.
+In this example, the Worker accepts `process_csv` Requests with a `record_count` no greater than 10,000. Its `resize_image` declaration imposes no requirements of its own, so it accepts Requests with an empty requirements object.
 
-This is a registration example, not a complete implementation specification.
-The formal field definitions and registration rules remain in the [worker
-protocol specification](./WORKER_PROTOCOL.md).
+The Worker advertises capacity for up to three concurrent Assignments through `count`.
 
-The conductor trusts the worker's advertised capabilities. It does not independently inspect the worker's hardware or verify its claims.
+Within a declaration, all requirements must be satisfied. Where a requirement contains multiple operators, all operators must also be satisfied. Multiple declarations for the same Job are alternatives, so satisfying any one of them is sufficient for that Worker to be eligible.
 
-Job requirements are evaluated against the worker's advertised acceptance criteria. Multiple workers may advertise the same job type while accepting different inputs or constraints.
+#### Requirement Normalisation
 
-Every requirement declares a `type`; `operator` is optional. Without an operator,
-type validation alone accepts any non-null value of that type. Operators within
-one requirement and requirements within one declaration use AND semantics.
-Multiple declarations for the same job type are alternatives using OR semantics.
-Registering multiple declarations for the same Job type does not create
-multiple workers or additional execution capacity. Each declaration represents
-an alternative set of acceptance criteria for that Job type.
+Worker declarations and incoming Request requirements use the same validation and normalisation system. Requirements are validated against their declared types and supported operators, and normalised into representations that allow the conductor to compare their accepted values.
 
-The initial supported types and operators are:
+Normalisation allows the conductor to determine relationships between acceptance criteria, including whether two declarations are equivalent, whether one declaration's accepted set is entirely contained within another, and whether their accepted sets are disjoint.
 
-- `boolean`: `equals`, `notEquals`
-- `integer` and `number`: `equals`, `notEquals`, `lessThan`,
-  `lessThanOrEqual`, `greaterThan`, `greaterThanOrEqual`
-- `string`: `equals`, `notEquals`, `in`, `notIn`
-- `array`: `contains`, `notContains`
+Contradictory requirements that the conductor can identify as impossible are rejected during validation. The conductor must not assume that a combination is contradictory merely because it cannot normalise or compare it.
 
-String comparisons use a configurable case-sensitivity setting. JSON integers
-and fractional numbers are distinguished by declared type and validated by the
-conductor; null, implicit incompatible conversions, unsupported types and
-unsupported operators are rejected.
+Comparisons apply to complete declarations rather than individual fields independently. This preserves relationships between requirements and prevents consolidation from introducing combinations that no Worker actually accepts.
 
-Matching is strict in both directions: every worker requirement must be
-satisfied by the submitted Request, every submitted requirement must have a
-corresponding worker declaration, missing fields do not match, and extra fields
-are rejected unless declared. The conductor does not infer job-specific
-business logic or unadvertised worker capabilities.
+#### Fleet-wide Capability Consolidation
 
-Capability declarations use a shared validation and normalisation process.
-The conductor validates structure, types, operator compatibility and
-contradictions, rejects declarations whose accepted set can be established as
-empty, and normalises supported constraints for comparison. Numeric constraints
-may become ranges, disjoint ranges remain separate, and string constraints may
-become accepted or excluded sets.
+The conductor maintains a runtime fleet-wide capability catalogue, organised as a consolidation tree. The tree groups compatible declarations according to their accepted sets, allowing the conductor to build specialised validation checks for each Job.
 
-Normalisation and consolidation are separate:
+Consolidation is based on the relationships between complete declarations. Exact duplicates and declarations whose accepted sets are entirely encompassed by broader declarations can be represented without retaining redundant checks. Partially overlapping and disjoint declarations remain separate unless they can be combined without changing the accepted space represented by the catalogue.
 
-- Normalisation identifies a declaration's accepted set.
-- Containment determines whether one accepted set is encompassed by another.
-- Conservative consolidation removes exact duplicates and declarations enclosed
-  by a broader declaration; overlapping and disjoint declarations remain
-  separate.
-- Complete declarations are compared together, never as independent field
-  combinations that no worker supports.
+Each consolidation represents the combined acceptance space of the declarations beneath it. The resulting Job-specific validation checks describe the requirements that the currently connected Worker fleet can collectively accept.
 
-Aggressive consolidation is optional and defaults off/conservative. It may
-broaden fleet candidate matches, so assignment still requires checking the
-actual candidate worker's original declarations and capacity.
+These checks are used to validate incoming Requests against the active fleet's capabilities. A Request must not pass validation unless its requirements fall within the acceptance space represented by the relevant Job's checks.
 
-Original worker declarations remain associated with their workers. The derived
-fleet-wide catalogue is an optimisation for finding candidates, not proof of
-individual worker eligibility. Registration adds declarations to active
-availability; disconnection removes them. The catalogue must be rebuildable
-from original declarations.
+The consolidation tree is a derived runtime structure rather than the source of truth for individual Worker capabilities. It must be rebuildable from the original declarations associated with connected Workers. When a Worker disconnects or re-registers, its previous declarations are removed from active availability and the affected parts of the catalogue are updated accordingly.
 
-The fleet catalogue is represented conceptually as a consolidation tree.
-Broader acceptance spaces are above narrower branches. The structure follows
-consolidation relationships rather than a fixed requirement-field hierarchy.
-Consolidated nodes retain links to the original worker declarations that
-contribute to them. Unique declarations remain separate checks or branches
-when no consolidation relationship exists.
+#### Individual Worker Eligibility
 
-New declarations are conceptually inserted by starting at a broad applicable
-consolidation and traversing toward narrower branches. The exact data structure,
-insertion and traversal algorithm, and handling of ambiguous parent relationships
-remain implementation/design questions.
+Fleet-wide validation establishes whether a Request can be handled by the active fleet. It does not establish that every Worker advertising the relevant Job can execute that particular Request.
 
-Worker removal affects the active original declarations and requires only
-affected consolidation branches to be reconsidered where possible. The exact
-incremental maintenance algorithm is unresolved and is not implemented by this
-design.
+When assigning a Request, the conductor checks individual Workers using their original declarations and current available execution capacity. A Worker is eligible only if at least one of its declarations accepts the Request's complete requirements and the Worker has available capacity.
 
-The conductor may inspect file metadata such as type or size, but it does not
-inspect file contents or decide whether a file is valid for a domain-specific
-format. The worker performs processing and content validation. File transfer
-and metadata field details remain unresolved.
+If an eligible Worker is currently waiting, the conductor can assign the Request immediately. Otherwise, the Request is queued until a suitable connected Worker becomes available.
 
-Worker-advertised capabilities must remain distinct from conductor-managed eligibility. Advertised capabilities are available for matching only while the worker is connected and eligible. The conductor may suspend a particular worker's ability to receive a job type without changing the worker's original registration.
+This keeps fleet-wide Request validation separate from individual Worker selection and ensures that consolidated checks cannot cause a Request to be assigned to a Worker that does not actually accept it.
 
-Worker execution capacity is registered in `count` as a required positive
-integer. Registration supplies a complete replacement of the worker's
-advertised capabilities and capacity, including on reconnection. Changes to
-capabilities or capacity require the worker to register again; heartbeats do
-not modify declarations. Requirement validation and normalisation follow the
-capability and requirement rules, while the exact internal implementation
-remains open.
+#### Persistent Job Requirement Metadata
 
-Job definitions and their associated requirement metadata are persistent. As Workers register their capability declarations, the conductor accumulates and updates the requirements associated with each Job, including requirement names, types and mandatory status. Mandatory status is derived from the current and previous Worker declarations. This metadata remains stored even when Workers disconnect. It is distinct from the runtime fleet capability catalogue, which is derived from the declarations of currently connected Workers and is used to determine which Jobs the active fleet can potentially accept.
+Job definitions and their associated requirement metadata are persistent. As Workers register their capability declarations, the conductor accumulates and updates the requirements associated with each Job, including requirement names, types and mandatory status. Mandatory status is derived from the current and previous Worker declarations.
+
+This metadata remains stored even when Workers disconnect. It is distinct from the runtime fleet capability catalogue, which is derived from the declarations of currently connected Workers and is used to build the specialised validation checks for incoming Requests.
 
 ### 4.5 Database
 
 The database is responsible for durable system state.
 
-Persistent information includes Job definitions, submitted Request payloads,
-Request status and lifecycle timestamps, Assignment history and outcome
-information, completed result information and expiry information, and persistent
-Worker identity records. Persistent Worker information includes authentication
-key hashes and expiry information, including pending replacement key information,
-optional Worker names, creation and last-seen information, removal information
-and historical Assignments.
+Persistent information includes Job definitions, submitted Request payloads, Request status and lifecycle timestamps, Assignment history and outcome information, completed result information and expiry information, and persistent Worker identity records. Persistent Worker information includes active authentication key hashes and expiry information, optional Worker names, creation and last-seen information, removal information and historical Assignments.
 
 The following information is runtime-only:
 
@@ -288,29 +227,30 @@ Applications communicate with the conductor through a fixed HTTP API.
 
 The initial API will support:
 
+- Listing available and previously supported Jobs.
+- Retrieving Job requirement metadata and current acceptance checks.
 - Submitting Requests for Jobs.
-- Checking Request status.
-- Retrieving completed results.
-- Receiving relevant job updates or completion notifications.
+- Checking Request status and retrieving completed results or failure information.
+- Cancelling Requests.
 
-A Request submission returns a unique request identifier rather than requiring the requester to remain connected until execution finishes.
+Request submission returns a unique Request identifier rather than requiring the requester to remain connected until execution finishes.
 
 Example:
 
 ```http
-POST /api/jobs
+POST /requests
 ```
 
 Example response:
 
 ```json
 {
-  "request_id": "request-123",
-  "status": "queued"
+  "requestId": "request-123",
+  "status": "QUEUED"
 }
 ```
 
-The requester can subsequently use the returned identifier to check the Request's status and retrieve its result when available.
+The requester can subsequently use the returned identifier to check the Request's current status and retrieve its result or failure information when available. The initial API uses polling for status updates and result retrieval. Push notifications, such as webhooks, may be considered as a future extension.
 
 ### 5.2 Conductor-to-Worker Communication
 
@@ -366,29 +306,25 @@ configuration settings; they are not fixed protocol constants.
 The intended high-level lifecycle is:
 
 1. A requester submits a Request for a Job.
-2. The conductor validates and normalises its requirements.
-3. The conductor checks the fleet capability catalogue for a potential match
-   using the job type and requirements.
-4. The conductor persists and enqueues a Request for a potentially matching Job and returns a
-   request identifier. Submission does not require an idle or capacity-ready worker.
-5. The Request waits in the main queue until a suitable, connected and eligible
-   worker becomes available; it may wait through worker disconnections.
-6. The conductor reserves worker capacity and dispatches an Assignment.
-7. The worker begins executing the assignment; no separate assignment acceptance message is required.
-8. The worker executes the requested handler.
-9. The worker reports completion or failure.
-10. The conductor records the final Request outcome when a successful result is selected or no further retry is permitted.
-11. The requester receives a completion notification and can retrieve the result.
+2. The conductor validates and normalises its requirements using the Job's current consolidated validation checks, derived from active Worker declarations.
+3. If validation succeeds, the conductor checks whether any currently waiting Worker is eligible to perform the Request. Individual Worker eligibility is determined using the original Worker declarations and available execution capacity.
+4. If a suitable Worker is waiting, the conductor persists the Request and immediately creates and dispatches an Assignment to that Worker.
+5. If no suitable Worker is currently waiting, the conductor persists the Request and adds it to the main scheduling queue.
+6. Queued Requests remain in the main queue until a suitable, connected and eligible Worker becomes available. Scheduling checks occur when a Worker registers and sends its first heartbeat, when an Assignment completes, and when a new Request is submitted.
+7. When a suitable Worker becomes available, the conductor reserves its capacity and dispatches an Assignment.
+8. The Worker begins executing the Assignment; no separate Assignment acceptance message is required.
+9. The Worker executes the requested handler.
+10. The Worker reports completion or failure.
+11. The conductor records the outcome and updates the Request status. If retries remain after a failed Assignment, the Request returns to the back of the main queue with a new Assignment.
+12. The requester can retrieve the Request's current status and available result or failure information through the HTTP API.
 
 Requests must remain identifiable after completion, including after their result payload has expired.
 
-Requests waiting for an eligible, connected worker remain in the main scheduling queue for a configurable queue-expiry period. If that period expires without an eligible worker becoming available, the Request status becomes `FAILED`, with queue expiry recorded as the failure reason. Queue expiry is independent of the worker disconnection grace period. Persistent Request statuses do not include `ABANDONED` or `TIMED_OUT`.
+Requests waiting for an eligible, connected Worker remain in the main scheduling queue for a configurable queue-expiry period. If that period expires without an eligible Worker becoming available, the Request status becomes `FAILED`, with queue expiry recorded as the failure reason. Queue expiry is independent of the Worker disconnection grace period. Persistent Request statuses do not include `ABANDONED` or `TIMED_OUT`.
 
 Requests have configurable expiry conditions for queue waiting. Completed-result retention remains a separate policy. An expired Request is no longer executable, and its requester must be informed.
 
 The precise state machine, expiry conditions and permitted transitions are described at a high level in [the job lifecycle specification](./JOB_LIFECYCLE.md); unresolved mechanics remain marked as open questions there.
-
-When a Request is submitted, the conductor first validates the supplied requirements against the stored definition of the requested Job. It then normalises the requirements and checks the resulting specification against the runtime fleet capability catalogue. This precheck determines whether the active fleet has a potential capability match; it does not check current Worker availability or execution capacity. Requests that pass the applicable checks can be accepted into the queue, with actual Worker eligibility and capacity evaluated when scheduling occurs.
 
 ## 7. Persistence and Result Retention
 
@@ -417,36 +353,27 @@ reassigned.
 
 Completed results will be stored temporarily rather than retained indefinitely.
 
-Every completed result will have an expiry time calculated from its completion
-time using the orchestrator-configured result retention duration.
+Every completed result will have an expiry time calculated from its Assignment completion time using the orchestrator-configured result retention policy.
 
 The intended policy is:
 
-- A result is stored when a worker reports successful completion.
-- The conductor validates the assignment and stores the result before sending
-  `ACKNOWLEDGED` for that assignment.
-- Workers retain pending `COMPLETED` and `FAILED` outcomes and retransmit the
-  original outcome until acknowledgement is received.
-- If acknowledgement is lost, retransmission is acknowledged and is not treated
-  as a new completion.
-- Multiple valid results for the same still-valid assignment replace the stored
-  result before requester delivery; the newest result wins.
-- Once delivered to the requester, later results for that assignment are
-  discarded.
-- Results for invalidated or superseded assignments are always discarded.
-- The conductor attempts to deliver the result to the requester.
+- A result is stored when a Worker reports successful completion and the conductor validates it against the authoritative Request and Assignment records.
+- The conductor stores the result before sending `ACKNOWLEDGED` for that Assignment.
+- Workers retain pending `COMPLETED` and `FAILED` outcomes and retransmit the original outcome until acknowledgement is received.
+- If acknowledgement is lost, retransmission is acknowledged and is not treated as a new completion.
+- Multiple valid results for the same still-valid Assignment replace the stored result before requester retrieval; the newest result wins.
+- Once the requester has retrieved the result, later results for that Assignment are discarded.
+- Results for invalidated or superseded Assignments are always discarded.
 - The requester can retrieve the result through a status check while it remains available.
-- Successful initial delivery does not remove the result immediately.
-- Result retention duration is an orchestrator configuration setting through a multiplier of replyAfter polling time.
-- Failed delivery does not extend the result's expiry.
-- Retrieving a result does not reset its expiry.
+- Result retention duration is an orchestrator configuration setting expressed as a multiplier of the `replyAfter` polling interval. The exact multiplier remains configurable.
+- Retrieving a result does not reset or extend its expiry.
 - Expired result payloads are deleted regardless of whether they have been collected.
 
-The Request record itself remains after the result payload is removed.
+The Request and Assignment records themselves remain after their result payloads are removed. Associated result summaries and output-file metadata are retained for historical and diagnostic purposes.
 
 The system should distinguish between a Request being completed and its result still being available.
 
-When a Worker reports an Assignment outcome, the conductor validates it against the authoritative Request and Assignment records. An ACKNOWLEDGED response confirms that the conductor has handled the outcome message; it does not indicate that the requester has received or collected the result. The requester retrieves the Request's current status and, when available, its result or failure information through the HTTP API. Result retention is governed separately by the configured retention policy and is not extended by retrieval or delivery attempts.
+When a Worker reports an Assignment outcome, the conductor validates it against the authoritative Request and Assignment records. An `ACKNOWLEDGED` response confirms that the conductor has handled the outcome message; it does not indicate that the requester has received or collected the result. The requester retrieves the Request's current status and, when available, its result or failure information through the HTTP API. Result retention is governed separately by the configured retention policy and is not extended by retrieval.
 
 ### 7.3 Cleanup
 
@@ -458,17 +385,18 @@ The cleanup process must not delete the associated Request history or final Requ
 
 The system must account for failures across the conductor, workers and database.
 
-### 8.1 Execution Guarantees
+### 8.1. Execution Guarantees
 
-The platform will initially provide at-least-once execution semantics.
+The platform provides guarantees around Request tracking, Assignment authority and outcome handling, but does not guarantee that a Request will execute exactly once or successfully complete.
 
-A Worker may complete an Assignment even if the conductor does not successfully
-record its completion. In such cases, the Request may be reassigned to another
-Worker, potentially resulting in the Request being executed more than once if not cancelled in time.
+- **Request persistence:** Accepted Requests are stored persistently by the conductor. Their status and execution history can be recovered after a conductor restart.
+- **Assignment identity:** Each execution attempt receives a unique Assignment ID. Retries and reassignment create new Assignments while retaining the original Request ID.
+- **Assignment authority:** The conductor maintains the authoritative state of each Assignment. Outcomes from Assignments that have been invalidated, superseded or otherwise ceased to be authoritative are discarded and cannot overwrite the current Request outcome.
+- **Outcome acknowledgement:** Workers retain and retransmit COMPLETED and FAILED messages until they receive an acknowledgement. The conductor acknowledges an outcome after handling it, and repeated submissions of an already-handled outcome are acknowledged without recording it again as a new outcome.
+- **Bounded retries:** The conductor applies the configured retry limit when an Assignment fails. Once no further attempts are permitted, the Request is marked FAILED.
+- **Execution uncertainty:** A Worker may execute a task without the conductor successfully recording its outcome. For example, a Worker may finish executing an Assignment but lose its connection before the outcome is acknowledged. Depending on subsequent recovery and reassignment, the same Request may therefore be executed more than once.
 
-Exactly-once execution cannot be guaranteed through database persistence alone.
-
-Handlers should therefore be designed to tolerate duplicate execution where practical.
+These guarantees do not prevent duplicate execution, guarantee that every accepted Request will be executed, or guarantee successful completion. Workers should be designed to tolerate duplicate execution where practical, and Requesters should use the Request ID to track the overall outcome rather than treating an individual Assignment as the Request itself.
 
 ### 8.2 Request Failures
 
@@ -487,129 +415,94 @@ the retry goes to the back of the main queue with a new Assignment ID while
 retaining the original Request ID. The retry limit is configured at orchestrator
 startup. A failed Assignment does not necessarily mean that the Request has failed.
 
-### 8.3 Restart Recovery
+### 8.3. Restart Recovery
 
-The conductor must restore persisted Request and Assignment state after restart and reconcile that state with workers that reconnect.
+The conductor must restore persisted Request and Assignment state after restart and reconcile that state with Workers that reconnect.
 
 **Normal recovery after conductor restart**
 
 - Restore persistent state.
-- Reconstruct the in-memory Request queue from active Requests ordered by
-  `createdAt`; exact previous queue ordering is not required.
-- Make outstanding Requests available for reassignment rather than waiting for
-  their previous Workers to reconnect.
-- Do not perform capability prechecks on recovered Requests before Workers
-  reconnect.
-- As Workers register and send their first heartbeat, reconcile reported
-  Assignments against authoritative persistent records.
-- If another Worker has not already received the Request, restore the original
-  Assignment, retain its original Assignment ID and remove the Request from the
-  reconstructed queue.
-- If another Worker has already received the Request, invalidate the old
-  Assignment, mark it `CANCELED`, and send `CANCEL` to the reconnecting Worker.
+- Reconstruct the in-memory Request queue from active Requests ordered by `createdAt`; exact previous queue ordering is not required.
+- Move Requests with outstanding Assignments to the back of the reconstructed queue, after ordering by `createdAt`. This gives their original Workers a better opportunity to reconnect and reclaim their Assignments before another Worker receives them.
+- Make outstanding Requests available for reassignment rather than waiting for their previous Workers to reconnect.
+- Do not perform capability prechecks on recovered Requests before Workers reconnect.
+- As Workers register and send their first heartbeat, reconcile reported Assignments against authoritative persistent records.
+- If another Worker has not already received the Request, restore the original Assignment, retain its original Assignment ID and remove the Request from the reconstructed queue.
+- If another Worker has already received the Request, invalidate the old Assignment, mark it `CANCELED`, and send `CANCEL` to the reconnecting Worker.
 
 **Failed recovery**
 
 - Outstanding Assignments are invalidated and become `CANCELED`.
-- Their associated Requests become `FAILED` if their outcomes have not already
-  been accepted.
+- Their associated Requests become `FAILED` if their outcomes have not already been accepted.
 - Queued and unassigned Requests become `FAILED`.
 - Previously completed Requests, accepted outcomes and their history are preserved.
-- Requesters are notified through the eventual requester notification mechanism.
 
-Cancellation uses the existing `CANCEL` protocol message for each affected
-Assignment; no bulk cancellation message or separate protocol operation is
-introduced. Cancellation remains cooperative, but conductor-side invalidation
-is authoritative regardless of whether the Worker stops promptly. Late or stale
-results must not be accepted.
+Cancellation uses the existing `CANCEL` protocol message for each affected Assignment; no bulk cancellation message or separate protocol operation is introduced. Cancellation remains cooperative, but conductor-side invalidation is authoritative regardless of whether the Worker stops promptly. Late or stale results must not be accepted.
 
-This describes recovery outcomes and sequencing. Recovery-failure flag tracking,
-flush completion, unresponsive Worker handling and requester notification delivery
-remain open implementation and design questions. See the [job lifecycle
-specification](./JOB_LIFECYCLE.md) and [worker protocol
-specification](./WORKER_PROTOCOL.md) for the established protocol principles.
+From the Worker's perspective, recovery does not guarantee that previously assigned work remains valid. The original Assignment may be restored if it has not been reassigned, or canceled if another Worker has already received the Request. Workers must reconcile their reported Assignments with the conductor rather than assuming that previously active work can continue.
+
+Requesters can retrieve the resulting Request status through the HTTP API. Push notifications and webhooks are outside the initial recovery design.
+
+This describes recovery outcomes and sequencing. Recovery-failure flag tracking, flush completion and unresponsive Worker handling remain open implementation and design questions. See the [job lifecycle specification](./JOB_LIFECYCLE.md) and [worker protocol specification](./WORKER_PROTOCOL.md) for the established protocol principles.
 
 ## 9. Dynamic Worker Registration and Availability
 
-Workers are independent, long-running processes that can connect to and disconnect from the conductor without interrupting the conductor.
+Workers are independent, long-running processes that can connect to and disconnect from the conductor without interrupting it.
 
-On connection, workers dynamically register their identity, capabilities,
-accepted requirements and execution capacity. Registration supplies a complete
-replacement of advertised capabilities and capacity, including on reconnection.
-Changes require the Worker to register again; heartbeats do not update
-registration declarations.
+### Worker Registration
 
-Workers connect to the conductor's configured WebSocket endpoint and send
-`REGISTER` as the first application-level message. If registration cannot be
-completed because of a connection failure or missing response, the worker may
-retry registration. A `REGISTER_REJECTED` response ends that registration
-attempt; whether another attempt is appropriate depends on the rejection reason.
-Registration retry timing remains an implementation or operational decision
-and is not specified. A successful registration using an
-existing worker ID replaces that worker's previous connection. Registration of
-a different worker does not disturb existing workers, and invalid registration
-does not displace an existing connection. Messages from a superseded connection
-are no longer accepted as worker messages. Worker identity persists across
-connections.
+On connection, Workers dynamically register their identity, capabilities, accepted requirements and execution capacity. Registration supplies a complete replacement of advertised capabilities and capacity, including on reconnection. Changes require the Worker to register again; heartbeats do not update registration declarations.
 
-The orchestrator registration passkey is the actual security credential and is
-required for every Worker registration, including returning Workers. A new
-Worker supplies the passkey and receives a new worker ID and authentication key.
+Workers connect to the conductor's configured WebSocket endpoint and send `REGISTER` as the first application-level message. If registration cannot be completed because of a connection failure or missing response, the Worker may retry registration. A `REGISTER_REJECTED` response ends that registration attempt; whether another attempt is appropriate depends on the rejection reason. Registration retry timing remains an implementation or operational decision and is not specified.
 
-A returning Worker supplies its existing worker ID and Worker key to identify
-its persistent identity, historical Assignments and statistics, and supplies the
-registration passkey to authenticate the registration. Possession of a Worker
-key alone does not grant registration or conductor access.
+A successful registration using an existing Worker ID replaces that Worker's previous connection. Registration of a different Worker does not disturb existing Workers, and invalid registration does not displace an existing connection. Messages from a superseded connection are no longer accepted as Worker messages. Worker identity persists across connections.
 
-A valid registration passkey is required regardless of whether the Worker key
-is valid, expired or being replaced. An expired Worker key does not prevent a
-returning Worker from registering under its existing identity. Worker-key expiry
-and rotation are credential hygiene and identity-continuity mechanisms, not the
-primary security mechanism.
+The orchestrator registration passkey is the actual security credential and is required for every Worker registration, including returning Workers. A new Worker supplies the passkey and receives a new Worker ID and authentication key.
 
-If a replacement Worker key is lost in transit, the Worker can register again
-with its existing identity information and the registration passkey so the
-conductor can issue another replacement key. The Worker does not need to create
-a new identity because of expiry or a lost replacement.
+A returning Worker supplies its existing Worker ID and Worker key to identify its persistent identity, historical Assignments and statistics, and supplies the registration passkey to authenticate the registration. Possession of a Worker key alone does not grant registration or conductor access.
 
-Advertised capabilities are available for job matching only while their worker is connected and eligible to accept work. The conductor controls eligibility separately from the worker's advertised registration.
+The conductor validates the supplied Worker key against the claimed Worker identity:
 
-Disconnecting a worker removes both its advertised capabilities and its
-registered execution capacity from active availability, but does not delete
-submitted Requests or execution history. Historical worker identity and records
-remain preserved. Requests that have no suitable available worker remain persisted
-and may wait for a worker to reconnect or for another suitable worker to become
-available.
+- A correct, unexpired Worker key and valid registration passkey allow registration.
+- A correct but expired Worker key and valid registration passkey allow registration under the existing identity and permit the conductor to issue a replacement key.
+- An incorrect Worker key is rejected, even when the registration passkey is valid.
 
-If a Worker disconnects while executing a Request, the conductor starts a
-configurable reconnection grace period. If the Worker reconnects within that
-period while the Assignment is still authoritative, it may continue executing
-or submit a completed result. If the grace period expires before reconnection,
-the Assignment becomes `CANCELED` and the Request returns to `QUEUED` at the
-back of the main scheduling queue for normal eligibility-based scheduling.
-Recovered Requests receive no special priority.
+Worker-key expiry and rotation are credential hygiene and identity-continuity mechanisms, not the primary security mechanism. Expiry does not permanently prevent a Worker from recovering its existing identity.
 
-The scheduler assigns Requests to eligible, connected Workers based on their
-advertised capabilities, Job requirements and available capacity. If a valid
-Assignment is reassigned, the conductor instructs the original Worker to cancel
-it and marks the old Assignment `CANCELED`. The Worker must not submit a result
-for an Assignment that is no longer authoritative. `assignmentId` distinguishes
-individual execution attempts and prevents stale results from being accepted.
+When a returning Worker registers using an expired but matching Worker key, the conductor generates a replacement key and delivers it through the registration response. The replacement is held in conductor memory until the Worker returns it through the `newKey` heartbeat field and the conductor successfully commits the rotation. If the conductor restarts before this happens, the pending replacement is lost and the existing database key remains valid. The Worker can register again using its existing identity information and registration passkey to receive another replacement.
 
-An intentionally disconnecting worker sends `LEAVING` with an empty payload.
-The conductor immediately removes the worker's active capabilities and registered
-execution capacity and treats it as disconnected. Historical worker identity and
-records remain preserved. `LEAVING` needs no complicated acknowledgement; if
-lost, heartbeat timeout handling detects the disconnection.
+### Worker Availability and Capabilities
 
-If a reconnecting worker's assignment remains authoritative and has not been
-reassigned, the conductor may restore it. If reassignment has already occurred,
-the old assignment is invalidated and the worker receives `CANCEL`.
-Cancellation is cooperative and does not itself trigger a scheduling check.
+Advertised capabilities are included in the active fleet capability catalogue while their Worker is connected. The catalogue describes the Jobs the connected fleet can collectively accept, independently of current execution capacity.
 
-Requests waiting for an eligible worker have a configurable queue-expiry period. If no eligible worker becomes available before expiry, the Request becomes `FAILED` with queue expiry recorded as the failure reason. Queue expiry is separate from, and must not replace, the worker disconnection grace period.
+The conductor determines individual Worker eligibility separately, using the Worker's original declarations and available execution capacity. A Worker may therefore contribute to fleet-wide capability validation while having no currently available slots.
 
-Requests have configurable queue-expiry and worker-reconnection grace conditions. Exact timeout durations are unresolved. The exact expiry evaluation and requester notification mechanisms remain open design questions.
+Disconnecting a Worker removes both its advertised capabilities and its registered execution capacity from active availability, but does not delete submitted Requests or execution history. Historical Worker identity and records remain preserved.
+
+Requests that have no suitable available Worker remain persisted and may wait for a suitable Worker to reconnect or another suitable Worker to become available.
+
+### Disconnection and Reconnection
+
+If a Worker disconnects while executing an Assignment, the conductor starts a configurable reconnection grace period. If the Worker reconnects within that period, it registers normally and reports its active Assignments in its first heartbeat.
+
+The conductor reconciles the reported Assignments against its authoritative records:
+
+- If an Assignment remains authoritative and has not been reassigned, the conductor restores it and the Worker may continue execution or submit its completed result.
+- If the Assignment has already been reassigned, the original Assignment is invalidated and the Worker receives `CANCEL`. The Worker must not submit a result for that Assignment.
+
+If the grace period expires before the Worker reconnects, any outstanding Assignment becomes `CANCELED` and its Request returns to `QUEUED` at the back of the main scheduling queue for normal eligibility-based scheduling. Recovered Requests receive no special priority.
+
+The `assignmentId` distinguishes individual execution attempts and prevents stale results from being accepted. Cancellation is cooperative and does not itself trigger a scheduling check.
+
+An intentionally disconnecting Worker sends `LEAVING` with an empty payload. The conductor immediately removes the Worker's active capabilities and registered execution capacity and treats it as disconnected. Historical Worker identity and records remain preserved. `LEAVING` requires no acknowledgement; if lost, heartbeat timeout handling detects the disconnection.
+
+### Request Scheduling and Expiry
+
+The scheduler assigns Requests to eligible, connected Workers based on their original advertised capabilities, Job requirements and available execution capacity. If a suitable Worker is waiting when a Request is submitted, the conductor can assign it immediately. Otherwise, the Request remains in the main scheduling queue until a suitable Worker becomes available.
+
+Requests waiting for an eligible Worker have a configurable queue-expiry period. If no eligible Worker becomes available before expiry, the Request becomes `FAILED`, with queue expiry recorded as the failure reason.
+
+Queue expiry is separate from, and must not replace, the Worker disconnection grace period. Both timeout durations are configurable, but their exact default values remain unresolved.
 
 The [worker protocol specification](./WORKER_PROTOCOL.md) and [job lifecycle specification](./JOB_LIFECYCLE.md) expand these principles without defining unresolved protocol or recovery mechanics.
 
@@ -718,35 +611,20 @@ The initial boilerplate should establish test locations and basic test execution
 
 The initial worker authentication design uses two separate credential concepts:
 
-- The orchestrator registration passkey, which is mandatory for worker admission
-  and is the actual security credential.
-- Individual Worker keys, which identify a persistent Worker identity and do not
-  grant conductor access by themselves.
+- The orchestrator registration passkey, which is mandatory for worker admission and is the actual security credential.
+- Individual Worker keys, which identify a persistent Worker identity and do not grant conductor access by themselves.
 
-Worker authentication keys expire based on their creation time, subject to
-configured expiry. Changing the configured expiry period does not alter the
-expiry timestamps of keys already issued. Existing active and pending keys retain
-their recorded expiry timestamps until they are replaced or rotated.
+Worker authentication keys expire based on their creation time, subject to configured expiry. Changing the configured expiry period does not alter the expiry timestamps of keys already issued.
 
-An expired Worker key does not prevent registration by a returning Worker when
-the correct registration passkey is supplied. The Worker retains its existing
-identity and may receive a replacement key. A lost replacement key can be
-replaced through a later registration using the existing identity information
-and the registration passkey.
+An expired Worker key does not prevent registration by a returning Worker when the correct registration passkey is supplied. If the supplied key matches the existing Worker identity, the conductor accepts the registration and generates a replacement key. The replacement key is held in conductor memory and delivered to the Worker as part of the registration response. The existing database key remains unchanged at this stage.
 
-For established key rotation, the configured key expiry period determines the
-expiry of replacement keys. The conductor can generate and persist a pending
-replacement key hash and expiry while retaining the active key. The worker
-supplies the replacement key in the optional `newKey` field of subsequent
-`HEARTBEAT` messages until acknowledged. Key rotation does not require
-re-registration.
+The Worker includes the replacement key in the optional `newKey` field of subsequent `HEARTBEAT` messages until the conductor acknowledges the rotation. The conductor validates the replacement key and, only after successfully committing the database update, replaces the old key with the new key. The old key then becomes invalid. The conductor sends `ACKNOWLEDGED` with `passwordRotated: true`, correlated to the relevant heartbeat, only after the database update succeeds. The Worker replaces its locally stored key and stops supplying `newKey` after receiving this acknowledgement.
 
-Once the conductor validates the pending key, promotes it to active, invalidates
-the old key and successfully commits the database update, it sends
-`ACKNOWLEDGED` with `passwordRotated: true`, correlated to the relevant heartbeat.
-If that acknowledgement is lost, the worker continues supplying `newKey`; the
-conductor recognises the already-promoted key and acknowledges it again. The
-worker stops supplying `newKey` after receiving confirmation.
+If the acknowledgement is lost, the Worker continues supplying `newKey`. The conductor recognises that the replacement key has already been committed and acknowledges it again. This allows the Worker and conductor to complete the rotation without requiring another registration.
+
+A replacement key that has been generated but has not yet been returned by the Worker is not persisted. If the conductor restarts before the replacement is committed, the pending replacement is lost and the existing database key remains valid. The Worker can register again using that existing key and the registration passkey, allowing the conductor to generate another replacement.
+
+The conductor does not automatically rotate keys merely because they expire. An expired key is replaced only when it is presented by a returning Worker during registration. The configured expiry period determines the expiry of newly generated keys.
 
 Secrets must be provided through environment configuration and must not be committed to source control.
 
@@ -765,7 +643,7 @@ The anticipated implementation order is:
 4. **Request submission:** Implement requester-facing Request submission and persistence.
 5. **Job dispatch:** Implement scheduling, capacity reservation and assignment delivery.
 6. **Job execution:** Implement the Python worker runtime and initial handlers.
-7. **Result management:** Implement completion, notification, retrieval and expiry.
+7. **Result management:** Implement completion handling, result availability, retrieval and expiry.
 8. **Reliability:** Implement retries, failure classification and worker capability suspension.
 9. **Recovery:** Implement restart handling and interrupted assignment recovery.
 10. **Additional worker runtime:** Introduce another language implementation to demonstrate protocol independence.
@@ -780,17 +658,13 @@ The following decisions remain provisional or require further design.
 |---|---|
 | Fleet capability catalogue maintenance | Incremental insertion, removal and rebuild algorithms remain to be designed; the catalogue itself is runtime-only |
 | File metadata fields | Exact metadata names and file transfer representation remain to be defined |
-| Worker outcome acknowledgement | `ACKNOWLEDGED` confirms that the conductor has handled a worker outcome; requester notification and result delivery acknowledgement remain separate concerns |
 | Request retry policy | Conductor-controlled; configurable startup retry limit; exact backoff and terminal-state mechanics remain open |
-| Queue-expiry duration and requester notification mechanism | Configurable setting; exact duration and mechanism to be defined |
+| Queue-expiry duration | Configurable setting; exact duration to be defined |
 | Worker disconnection reconnection grace | Configurable setting; exact duration to be defined |
-| Assignment validity and recovery | Assignment IDs, conductor-side invalidation and stale-result rejection are established; lease and reassignment mechanics beyond the documented reconciliation rules remain to be defined |
 | Heartbeat interval and timeout | Configurable; exact values to be defined |
 | Cancellation for unresponsive workers | Handling workers that do not stop promptly remains to be defined |
 | Recovery-failure state and flush tracking | Recovery-failure flag and flush completion representation to be defined |
-| Recovery requester failure notification | Notification delivery and acknowledgement mechanism to be defined |
-| Result retention duration | Configurable; exact duration to be defined |
+| Result retention duration | Configurable multiple of `replyAfter`; exact multiplier to be defined |
 | Future worker language | C++ is a possible later addition |
 
 These decisions should be resolved before implementing the features that depend on them. They do not prevent the initial repository foundation from being created.
-
