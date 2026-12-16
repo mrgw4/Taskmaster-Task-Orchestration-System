@@ -351,35 +351,35 @@ reassigned.
 
 ### 7.2 Result Retention
 
-Completed results will be stored temporarily rather than retained indefinitely.
+Result strings are retained permanently as part of the Assignment's historical record.
 
-Every completed result will have an expiry time calculated from its Assignment completion time using the orchestrator-configured result retention policy.
+Result files are stored temporarily. Their contents have an expiry time calculated from their Assignment completion time using the orchestrator-configured file retention policy.
 
 The intended policy is:
 
-- A result is stored when a Worker reports successful completion and the conductor validates it against the authoritative Request and Assignment records.
-- The conductor stores the result before sending `ACKNOWLEDGED` for that Assignment.
+- An outcome is stored when a Worker reports successful completion or failure and the conductor validates it against the authoritative Request and Assignment records.
+- The conductor stores the outcome before sending `ACKNOWLEDGED` for that Assignment.
 - Workers retain pending `COMPLETED` and `FAILED` outcomes and retransmit the original outcome until acknowledgement is received.
-- If acknowledgement is lost, retransmission is acknowledged and is not treated as a new completion.
-- Multiple valid results for the same still-valid Assignment replace the stored result before requester retrieval; the newest result wins.
-- Once the requester has retrieved the result, later results for that Assignment are discarded.
-- Results for invalidated or superseded Assignments are always discarded.
-- The requester can retrieve the result through a status check while it remains available.
-- Result retention duration is an orchestrator configuration setting expressed as a multiplier of the `replyAfter` polling interval. The exact multiplier remains configurable.
-- Retrieving a result does not reset or extend its expiry.
-- Expired result payloads are deleted regardless of whether they have been collected.
+- If acknowledgement is lost, retransmission is acknowledged and is not treated as a new outcome.
+- Multiple valid outcomes for the same still-valid Assignment replace the stored outcome before requester retrieval; the newest outcome wins.
+- Once the requester has retrieved the outcome, later outcomes for that Assignment are discarded.
+- Outcomes from invalidated or superseded Assignments are always discarded.
+- The requester can retrieve the outcome through a status check. Result strings remain available permanently, while file contents are available only until their retention period expires.
+- File retention duration is an orchestrator configuration setting expressed as a multiplier of the `replyAfter` polling interval. The exact multiplier remains to be defined.
+- Retrieving an outcome does not reset or extend file retention.
+- Expired file contents are deleted regardless of whether they have been collected.
 
-The Request and Assignment records themselves remain after their result payloads are removed. Associated result summaries and output-file metadata are retained for historical and diagnostic purposes.
+The Request and Assignment records themselves remain after file contents are removed. Associated result summaries and output-file metadata are retained for historical and diagnostic purposes.
 
-The system should distinguish between a Request being completed and its result still being available.
+The system should distinguish between a Request being completed and its result files still being available.
 
-When a Worker reports an Assignment outcome, the conductor validates it against the authoritative Request and Assignment records. An `ACKNOWLEDGED` response confirms that the conductor has handled the outcome message; it does not indicate that the requester has received or collected the result. The requester retrieves the Request's current status and, when available, its result or failure information through the HTTP API. Result retention is governed separately by the configured retention policy and is not extended by retrieval.
+When a Worker reports an Assignment outcome, the conductor validates it against the authoritative Request and Assignment records. An `ACKNOWLEDGED` response confirms that the conductor has handled the outcome message; it does not indicate that the requester has received or collected the outcome. The requester retrieves the Request's current status and, when available, its result or failure information through the HTTP API. File retention is governed separately by the configured retention policy and is not extended by retrieval.
 
 ### 7.3 Cleanup
 
-A background cleanup process will identify and delete expired result payloads.
+A background cleanup process will identify and delete expired result-file contents.
 
-The cleanup process must not delete the associated Request history or final Request status.
+The cleanup process must not delete permanently retained result strings, associated Request history, final Request status or output-file metadata.
 
 ## 8. Reliability and Failure Handling
 
@@ -644,7 +644,7 @@ The anticipated implementation order is:
 5. **Job dispatch:** Implement scheduling, capacity reservation and assignment delivery.
 6. **Job execution:** Implement the Python worker runtime and initial handlers.
 7. **Result management:** Implement completion handling, result availability, retrieval and expiry.
-8. **Reliability:** Implement retries, failure classification and worker capability suspension.
+8. **Reliability:** Implement retries and worker capability suspension.
 9. **Recovery:** Implement restart handling and interrupted assignment recovery.
 10. **Additional worker runtime:** Introduce another language implementation to demonstrate protocol independence.
 

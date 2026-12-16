@@ -28,7 +28,7 @@ A Job is a persistent definition of an operation type. It contains:
 - A unique name identifying the operation type.
 - An optional, manually supplied description.
 
-No additional permanent Job metadata is established though aditional workers can add to the requirements asociated with a given job.
+Job definitions and their associated requirement metadata are persistent. As Workers register their capability declarations, the conductor accumulates and updates the requirements associated with each Job, including requirement names, types and mandatory status. This metadata remains stored even when Workers disconnect.
 
 ### Job requirements
 
@@ -60,15 +60,12 @@ A Request:
 - Retains the original request information needed for debugging and recovery.
 - Has a unique request ID.
 - Has a lifecycle status and relevant timestamps.
-- References the Assignment whose outcome is authoritative after an outcome is
-  selected.
+- Records whether the Request was cancelled and the relevant cancellation metadata. Cancellation does not introduce a new Request lifecycle status.
+- References the Assignment whose outcome is authoritative after an outcome is selected.
 
-The supplied requirements are validated against the Job definition before the
-Request is accepted.
+The supplied requirements are validated against the Job's current consolidated fleet validation checks before the Request is accepted. The conductor also checks individual Worker declarations when determining Worker eligibility.
 
-Limits for Request payload size and individual string size remain to be selected
-and configured. They are required to prevent excessive memory consumption but
-must not be invented as fixed protocol values.
+Limits for Request payload size and individual string size remain to be selected and configured. They are required to prevent excessive memory consumption but must not be invented as fixed protocol values.
 
 Request statuses are:
 
@@ -79,24 +76,20 @@ Request statuses are:
 
 Timeouts are failure reasons. They do not create separate Request statuses.
 
-The Request does not duplicate the result payload of an Assignment. It instead
-retains a reference to the authoritative Assignment.
+The Request does not duplicate the result payload of an Assignment. It instead retains a reference to the authoritative Assignment.
 
 ## Request input files
 
 Input files belong to their parent Request.
 
-While a Request is active, actual input file contents are retained in separate
-file storage. File metadata retained for the Request includes:
+While a Request is active, actual input file contents are retained in separate file storage. File metadata retained for the Request includes:
 
 - Filename.
 - Size.
 - Type.
 - A storage reference while the file contents exist.
 
-Once the Request finishes, actual input file contents are deleted and file
-metadata remains retained. The specific file-storage implementation remains
-unresolved.
+Once the Request finishes or its cancellation is accepted, actual input file contents are deleted and file metadata remains retained. The specific file-storage implementation remains unresolved.
 
 ## Assignments
 
@@ -151,15 +144,13 @@ these rules:
 - If no success occurs, the last failure is sufficient as the Request's final
   outcome.
 
-Result payloads and output-file contents are subject to a retention period measured from Assignment completion. The retention period is fixed and is not reset by retrieval.
+Result strings are retained permanently as part of the Assignment's historical record.
 
-Failed delivery does not extend the expiry. The exact retention period and extension remain configurable implementation details.
+Result files, including files produced by successful or failed Assignments, are subject to a retention period measured from Assignment completion. This period is fixed and is not reset or extended by retrieval. The retention period is configurable as a multiple of the Request's `replyAfter` value, with the exact multiplier remaining to be selected.
 
-When the retention period expires, actual result contents are deleted whether or not the requester has collected them. Any result summaries and output-file metadata, along with historical Assignment information, remain available permanently.
+File metadata and Assignment history remain stored permanently for historical and debugging purposes. Expired file metadata is not included when results are returned to the requester.
 
-Output/response files produced by an Assignment belong to that Assignment, not to the Request directly. Output-file metadata remains associated with the Assignment for historical and debugging purposes, including when the Assignment is `FAILED` or `CANCELED`. Retaining metadata does not imply that file contents are retained indefinitely.
-
-The Request record must not duplicate the result payload.
+Output-file metadata remains associated with its Assignment for historical and debugging purposes, including when the Assignment is FAILED or CANCELED. Retaining metadata does not imply that file contents are retained indefinitely.
 
 ## Workers
 
@@ -170,8 +161,6 @@ The conceptual Worker record contains:
 - `workerId`
 - `activeKeyHash`
 - `activeKeyExpiry`
-- `pendingReplacementKeyHash`, when a replacement is pending
-- `pendingReplacementKeyExpiry`, when a replacement is pending
 - Optional user-assigned `name`
 - `createdAt`
 - `lastSeenAt`
@@ -179,70 +168,56 @@ The conceptual Worker record contains:
 
 `lastSeenAt` is updated on valid heartbeats.
 
-Worker capabilities, registered capacity, active WebSocket connection and
-active WebSocket session are runtime-only. Assignment history is obtained
-through the relationship with Assignments and is not duplicated in the Worker
-record.
+Worker capabilities, registered capacity, active WebSocket connection, active WebSocket session and pending replacement credentials are runtime-only. Assignment history is obtained through the relationship with Assignments and is not duplicated in the Worker record.
 
-Workers remain as persistent historical identities until manually removed.
-Manual removal sets `removedAt`, deletes the active authentication key hash,
-clears pending replacement key information and removes the Worker from active
-runtime state. It does not physically delete the historical Worker identity or
-destroy historical Assignment records or their identity references.
+Workers remain as persistent historical identities until manually removed. Manual removal sets `removedAt`, deletes the active authentication key hash and removes the Worker from active runtime state. It does not physically delete the historical Worker identity or destroy historical Assignment records or their identity references.
 
 ## Worker authentication
 
-Worker authentication keys are generated by the conductor using a
-cryptographically secure random generator with 256 bits of entropy.
+Worker authentication keys are generated by the conductor using a cryptographically secure random generator with 256 bits of entropy.
 
-The active credential and any pending replacement credential are distinguished
-conceptually:
+The persistent Worker record contains:
 
-- `activeKeyHash` identifies the Worker authentication key currently associated with the Worker identity.
-- `activeKeyExpiry` records the expiry of that issued active credential.
-- `pendingReplacementKeyHash` identifies a replacement credential awaiting
-  heartbeat validation.
-- `pendingReplacementKeyExpiry` records the expiry of that replacement
-  credential.
+- `activeKeyHash`, identifying the Worker authentication key currently associated with the Worker identity.
+- `activeKeyExpiry`, recording the expiry of that issued credential.
 
-The configured key expiry period is used when generating a replacement key.
-Changing the configured expiry period does not retroactively change the expiry
-of keys already issued. The default key expiry duration remains unresolved.
+The configured key expiry period is used when generating a replacement key. Changing the configured expiry period does not retroactively change the expiry of keys already issued. The default key expiry duration remains unresolved.
 
-The conductor stores replacement key hashes in the database before providing
-the replacement key to the worker. The existing active key remains valid while
-the replacement is pending, and no re-registration is required.
+The conductor stores SHA-256 hashes rather than plaintext keys. Constant-time comparison is used when verifying keys.
 
-Only after the conductor successfully validates the pending replacement and
-commits the promotion does it remove or invalidate the previous active key.
-The pending replacement then becomes `activeKeyHash` and receives the
-corresponding active expiry. The pending credential fields are cleared.
+### Registration and expired keys
 
-The conductor stores SHA-256 hashes rather than plaintext keys. Constant-time
-comparison is used when verifying keys.
+An expired active key does not prevent a Worker from registering under its existing identity. A returning Worker must provide its existing Worker ID, matching Worker key and valid registration passkey.
 
-An expired active key does not prevent a Worker from registering under its
-existing identity when it supplies the correct registration passkey. The Worker
-key identifies the returning Worker and associates it with historical
-Assignments and statistics; it is not the primary security credential.
+The registration passkey is the actual security credential. The Worker key identifies the returning Worker and associates it with historical Assignments and statistics.
 
-A replacement key lost in transit does not require the Worker to create a new
-identity. The Worker can register again using its existing identity information
-and the valid registration passkey, allowing the conductor to issue another
-replacement key. Key expiry and rotation provide credential hygiene and
-identity continuity rather than the primary security boundary.
+An incorrect Worker key is rejected even when the registration passkey is correct. An expired but matching Worker key is accepted when accompanied by the correct registration passkey.
 
-The default key expiry duration remains unresolved. The replacement and
-acknowledgement protocol is established. The initial mechanism for delivering
-a replacement key to the Worker remains unresolved.
+When a returning Worker registers with an expired but matching key, the conductor generates a replacement key and delivers it through `REGISTER_ACCEPTED`. The replacement is held in conductor memory only; it is not stored in the database at this stage. The existing active key remains unchanged and valid until the replacement is successfully committed.
 
-A worker registering again as a new identity receives a new Worker ID.
-Historical records retain the old identity.
+### Replacement key rotation
 
-The registration passkey is mandatory for every registration and is the actual
-security credential. It is not a Worker record field. It may be generated and
-stored according to the authentication rules in [the worker protocol
-specification](./WORKER_PROTOCOL.md).
+After receiving the replacement key, the Worker includes it in the optional `newKey` field of subsequent `HEARTBEAT` messages until the conductor acknowledges the rotation.
+
+When the conductor receives a valid replacement key, it commits the new key hash and expiry to the database. Only after the database commit succeeds does the conductor send `ACKNOWLEDGED` with `passwordRotated: true`, correlated to the heartbeat carrying the replacement key.
+
+The previous active key is invalidated when the replacement is committed. The new key then becomes the active credential.
+
+After receiving the acknowledgement, the Worker replaces its locally stored key with the new key and stops including `newKey` in heartbeats.
+
+If the acknowledgement is lost, the Worker continues sending the replacement key. The conductor recognises that the replacement has already been committed and acknowledges it again.
+
+A replacement key generated during registration but not yet returned by the Worker is not persisted. If the conductor restarts before receiving and committing that key, the pending replacement is lost and the existing database key remains valid. The Worker can register again using its existing identity information, old key and valid registration passkey to receive another replacement.
+
+The conductor does not automatically rotate expired keys that have not been presented by a registering Worker.
+
+Key expiry and rotation provide credential hygiene and identity continuity rather than the primary security boundary.
+
+### New Worker identities
+
+A Worker registering as a new identity receives a new Worker ID and authentication key. Historical records retain their previous Worker identity.
+
+The registration passkey is mandatory for every registration and is the actual security credential. It is not a Worker record field. It may be generated and stored according to the authentication rules in [the worker protocol specification](./WORKER_PROTOCOL.md).
 
 ## Message history and counters
 
@@ -263,18 +238,13 @@ warning. Message history can be exported and cleaned up.
 Removing message history must not affect Requests, Assignments or persistent
 protocol counters.
 
-Worker-originated message counters survive conductor restarts.
+Worker-originated message counters survive conductor restarts. The Worker record persistently stores the last accepted worker-originated message number, allowing the conductor to provide the next number during registration.
 
-Conductor-originated message IDs use one global persistent conductor-outgoing
-message counter, not a separate persistent counter for each Worker.
+Conductor-originated message IDs use one global persistent conductor-outgoing message counter, shared across all Workers rather than maintaining a separate persistent counter for each Worker.
 
-The Worker record stores the last accepted worker-originated message number.
-This allows the conductor to provide the next worker-originated message number
-during registration.
+These counters are persistent protocol state and are independent of message-history retention. Removing message-history records must not reset or otherwise affect them.
 
-A complete message-history schema and retention algorithm remain unresolved.
-No complete protocol order or business authority is derived solely from message
-history.
+A complete message-history schema and retention algorithm remain unresolved. Message history is diagnostic information and is not the authoritative source of protocol state or business history.
 
 ## Runtime-only information
 
@@ -286,6 +256,7 @@ The following information is runtime state, not persistent business data:
 - Current heartbeat slot state.
 - Consolidated fleet capability catalogue or tree.
 - In-memory Request queue.
+- Pending Worker key replacement credentials.
 - Other transient scheduling state.
 
 Worker declarations are replaced on re-registration and are not persisted as
@@ -319,8 +290,7 @@ As Workers reconnect:
 4. If the Request has not been picked up by another Worker, restore the original
    Assignment and remove the Request from the queue. Restoration retains the
    original `assignmentId`; it does not create a new Assignment.
-5. If another Worker has already picked up the Request, invalidate the old
-   Assignment, mark it `CANCELED`, and send the reconnecting Worker `CANCEL`.
+5. If another Worker has already picked up the Request, invalidate the old Assignment, mark it CANCELED, and send CANCEL to the Worker holding the invalidated Assignment.
 
 Requests that cannot currently be serviced remain queued and eventually fail
 through the normal timeout mechanism.
@@ -352,7 +322,7 @@ context. It does not duplicate the Assignment result payload.
 
 ## Unresolved implementation choices
 
-The following remain to be decided outside this conceptual model:
+These choices do not alter the conceptual entities, relationships or behavioural rules established above:
 
 - Exact database column structures, constraints and indexes.
 - Cascade and retention implementation.

@@ -134,8 +134,13 @@ attempt and provides one or more rejection reasons.
       "name": "Image_Resize",
       "requirements": {
         "format": {
-          "type": "String",
-          "equals": "PNG"
+          "type": "string",
+          "operators": [
+            {
+              "operator": "equals",
+              "value": "PNG"
+            }
+          ]
         }
       }
     }
@@ -201,8 +206,13 @@ registration.
         "name": "Image_Resize",
         "requirements": {
           "format": {
-            "type": "String",
-            "equals": "PNG"
+            "type": "string",
+            "operators": [
+              {
+                "operator": "equals",
+                "value": "PNG"
+              }
+            ]
           }
         }
       }
@@ -214,8 +224,7 @@ registration.
 }
 ```
 
-Whether and how a worker may update registration or capabilities while
-connected is not yet decided.
+Workers cannot update their registration or capabilities during an established connection. To change its advertised jobs, acceptance criteria or execution capacity, a worker must disconnect and register again with a complete replacement declaration.
 
 ## Requirement and capability matching
 
@@ -224,58 +233,107 @@ requirement validation and normalisation system.
 
 ### Requirement structure
 
-Every requirement declares a `type`. An `operator` is optional:
+A Job type may have one or more declarations. Each declaration defines one
+complete set of acceptance criteria for that Job type.
 
-- Without an operator, the conductor validates the declared type and accepts
+Each declaration contains zero or more requirements. Each requirement declares a `type` and may optionally include an `operators` field.
+
+A declaration with an empty `requirements` object accepts requests for that Job type without requiring any specific input fields.
+
+The matching rules are:
+
+- Without `operators`, the conductor validates the declared type and accepts
   any value of that type.
 - With one or more operators, all operators on that requirement are combined
   using AND semantics.
 - Requirements within a single declaration are combined using AND semantics.
-- Multiple declarations for the same job type are alternatives and are combined
+- Multiple declarations for the same Job type are alternatives and are combined
   using OR semantics.
 
-A worker may advertise the same job type multiple times with different
-acceptance criteria. These declarations describe alternatives in one worker
-registration; they do not represent multiple workers or increase the worker's
+A Worker may advertise the same Job type multiple times with different
+acceptance criteria. These declarations describe alternatives in one Worker
+registration; they do not represent multiple Workers or increase the Worker's
 execution capacity.
 
-The following JSON is illustrative. It shows alternatives for a job type
-without defining a global job-type schema:
+### Requirement representation
+
+Each requirement is represented by an object containing:
+
+- `type`: the required data type.
+- `operators`: an optional array of operator objects.
+  - `operator`: the comparison operator to apply.
+  - `value`: the value used by that operator.
+
+Each operator in the array must be satisfied for the requirement to match.
+
+The following JSON is illustrative. It shows alternative declarations for a
+Job type without defining a global Job-type schema:
 
 ```json
 {
-  "jobType": "image_resize",
-  "declarations": [
+  "jobs": [
     {
-      "width": {
-        "type": "integer",
-        "operator": "lessThanOrEqual",
-        "value": 1920
-      },
-      "source": {
-        "type": "string",
-        "operator": "in",
-        "value": ["jpeg", "png"]
+      "name": "process_csv",
+      "requirements": {
+        "record_count": {
+          "type": "integer",
+          "operators": [
+            {
+              "operator": "greaterThan",
+              "value": 100
+            },
+            {
+              "operator": "lessThanOrEqual",
+              "value": 10000
+            }
+          ]
+        },
+        "source": {
+          "type": "string",
+          "operators": [
+            {
+              "operator": "equals",
+              "value": "database"
+            }
+          ]
+        }
       }
     },
     {
-      "width": {
-        "type": "integer",
-        "operator": "lessThanOrEqual",
-        "value": 4096
-      },
-      "source": {
-        "type": "string",
-        "operator": "equals",
-        "value": "tiff"
+      "name": "process_csv",
+      "requirements": {
+        "record_count": {
+          "type": "integer",
+          "operators": [
+            {
+              "operator": "greaterThan",
+              "value": 10000
+            }
+          ]
+        },
+        "source": {
+          "type": "string",
+          "operators": [
+            {
+              "operator": "equals",
+              "value": "file"
+            }
+          ]
+        }
       }
     }
   ]
 }
 ```
 
-In this example, a submitted Request must satisfy one complete declaration.
-It must not be matched merely because one field happens to match.
+In this example, the Worker advertises `process_csv` twice, with two different acceptance declarations:
+
+- The first accepts database requests containing between 101 and 10,000 records.
+- The second accepts file requests containing more than 10,000 records.
+
+A Request must satisfy every requirement within at least one declaration to be eligible for that Worker. It does not need to satisfy both declarations.
+
+Multiple entries with the same `name` therefore represent alternative acceptance criteria for the same Job type. They do not represent separate Job types or additional execution capacity.
 
 ### Supported types and operators
 
@@ -312,6 +370,7 @@ Matching requires compatibility in both directions:
 - An extra submitted field cannot be accepted when the worker has not declared
   it.
 - All declared conditions must be satisfied.
+- A declaration with no requirements accepts a Request for that Job type without requiring any specific input fields, and rejects Requests that contain any.
 
 The conductor must not assume that a worker can handle an undeclared field or
 job-specific requirement.
@@ -551,11 +610,7 @@ connections. The conductor selects workers using their advertised capabilities,
 accepted requirements and available capacity. Workers are expected to execute
 assignments that fall within their advertised capabilities.
 
-Assignment IDs identify individual Assignments, while attempt numbers
-distinguish execution attempts. The conductor is authoritative over Assignment
-ownership and Request state. Worker reports, including reports submitted after
-reconnection, are accepted only when the assignment remains valid. A stale
-Assignment cannot overwrite or complete a Request that has been reassigned.
+Each Assignment has a unique `assignmentId` identifying that particular execution attempt. Assignment IDs use the format `<requestId>_<incrementing number>`, with the number incrementing for each new Assignment belonging to the same Request. The conductor is authoritative over Assignment ownership and Request state. Worker reports, including reports submitted after reconnection, are accepted only when the Assignment remains valid. A stale Assignment cannot overwrite or complete a Request that has been reassigned.
 
 Disconnection alone does not mean that an assignment or job has failed.
 Unfinished work may continue after reconnection if the conductor determines
@@ -822,8 +877,7 @@ the original `requestId`. Requests that fail and are permitted to retry return t
 back of the main queue. The retry limit is configurable at orchestrator startup
 and is not a fixed protocol constant.
 
-If retries are exhausted, the job ultimately fails and the requester is
-notified according to the lifecycle rules.
+If retries are exhausted, the Request enters the `FAILED` state. The requester can observe the final status and retrieve the available outcome through the requester-facing API according to the lifecycle rules.
 
 ## ACKNOWLEDGED
 
@@ -880,18 +934,11 @@ Normal acknowledgement handling means the worker stops retransmitting after the
 first successful acknowledgement. Retransmitted outcomes do not use a generic
 retry message.
 
-Duplicate outcomes for the same still-valid assignment may replace the previously
-stored outcome if the requester has not yet received it. Once the result has
-been delivered to the requester, subsequent outcomes for that assignment are
-discarded. Outcomes from invalidated or superseded assignments are always
-discarded.
+Once an outcome has been recorded for an Assignment, subsequent submissions for that Assignment are treated as duplicates and do not replace the recorded outcome. The conductor acknowledges duplicate outcomes so the worker can stop retransmitting. Outcomes from invalidated or superseded Assignments are always discarded.
 
 ### Worker key-rotation acknowledgement
 
-The key-rotation acknowledgement uses `passwordRotated` to indicate that the
-replacement key was accepted. It does not contain `requestId` or `assignmentId`.
-Its `correlationId` references the heartbeat message that carried the pending
-replacement key.
+The key-rotation acknowledgement uses `passwordRotated` to indicate that the replacement key has been successfully committed as the active worker key. It does not contain `requestId` or `assignmentId`. Its `correlationId` references the heartbeat message that carried the replacement key.
 
 Example:
 
@@ -906,45 +953,35 @@ Example:
 }
 ```
 
-The conductor generates replacement worker keys. It stores the replacement key
-hash before providing the replacement key to the worker. The existing active key
-remains valid while the replacement is pending, and rotation does not require
-the worker to register again.
+When a returning Worker registers using an expired but matching key and the correct registration passkey, the conductor generates a replacement key and holds it in memory only. The replacement is provided through `REGISTER_ACCEPTED.key`. It is not persisted at this stage, and the existing database key remains active.
 
-The worker includes `newKey` in `HEARTBEAT` and continues including it in every
-subsequent heartbeat until it receives
-`ACKNOWLEDGED.passwordRotated`.
+The Worker includes the replacement key in `HEARTBEAT.newKey` and continues including it in every subsequent heartbeat until acknowledged.
 
-Once the conductor successfully validates the pending key, it updates the
-database, promotes the replacement key to active, and invalidates the old key.
-Only after the database update succeeds does the conductor send
-`ACKNOWLEDGED` with `passwordRotated`.
+When the conductor receives the replacement key, it validates it and commits it as the active worker key in the database. The previous key is invalidated as part of this update. Only after the database commit succeeds does the conductor send `ACKNOWLEDGED` with `passwordRotated: true`.
 
-If that acknowledgement is lost, the worker continues including `newKey` in
-every heartbeat. The conductor recognises that the key has already been promoted
-and sends `ACKNOWLEDGED` again rather than treating the replacement as invalid.
+If the acknowledgement is lost, the Worker continues including `newKey` in every heartbeat. The conductor recognises that the replacement key has already been committed and sends `ACKNOWLEDGED` again.
 
-Once the worker receives `ACKNOWLEDGED.passwordRotated`, it stops including
-`newKey` in subsequent heartbeats.
+Once the Worker receives `ACKNOWLEDGED.passwordRotated`, it replaces its locally stored key with the new key and stops including `newKey` in subsequent heartbeats.
 
-`newKey` is the pending worker authentication key used for key rotation.
-`passkey` is the orchestrator registration credential supplied by `REGISTER`.
-The two fields are distinct.
+If the conductor restarts before the replacement key has been committed, the in-memory replacement is lost. The original database key remains active. The Worker must register again using its existing identity, original key and registration passkey to receive another replacement key.
+
+The conductor does not automatically rotate expired keys that have not been presented by a registering Worker.
+
+`newKey` is the replacement worker authentication key used for rotation. `passkey` is the orchestrator registration credential supplied by `REGISTER`. The two fields are distinct.
 
 No heartbeat response mechanism or separate key-rotation message type is added.
 
 ## Result retention
 
-Results are stored with a fixed expiry measured from completion. The conductor
-attempts delivery to the requester. The requester can query Request status and
-retrieve the result while it remains retained.
+Result strings, including failure information, are retained permanently as part of the Assignment history.
 
-Successful delivery retains the result for approximately one additional minute.
-This period is provisional and configurable, not an immutable protocol constant.
-Failed delivery does not extend the expiry. Retrieval does not reset the expiry.
-Expired result payloads are deleted regardless of whether they were collected.
-Request records and historical outcome information remain available after the result
-payload expires.
+Result files, whether produced by a successful or failed Assignment, are retained for a configurable period measured from Assignment completion. The retention period is configurable as a multiple of the Request's `replyAfter` value; the exact multiplier is an implementation/configuration detail.
+
+Retrieving a result does not reset or extend its retention period.
+
+File metadata remains associated with its Assignment permanently for historical and debugging purposes. However, once a file has expired and its contents have been deleted, its metadata is no longer included in results returned to the requester.
+
+Result retention does not depend on whether the requester successfully retrieves the result.
 
 ## LEAVING
 
@@ -1055,13 +1092,9 @@ No default values are established by this protocol document.
 
 The following protocol details are intentionally unresolved:
 
-- Can registration and capabilities change while connected, and if so, how
-  are registration changes and capacity updates sent, validated and applied?
-- How are completion and cancellation correlated with assignment identifiers,
-  generations and stale reports?
 - How does the conductor establish that an assignment remains valid, including
   lease, timeout and reassignment rules?
-- What production authentication and authorization model will be used?
+- What authentication and authorization model will be used for requester/client access to the conductor API?
 
 ## Schema status
 

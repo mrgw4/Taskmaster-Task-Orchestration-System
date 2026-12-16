@@ -102,7 +102,7 @@ The illustrative shape below uses the established requirement structure:
 ```json
 {
   "name": "resize_image",
-  "declarations": [
+  "checks": [
     {
       "width": {
         "type": "integer",
@@ -182,10 +182,6 @@ Before accepting the Request, the conductor:
    waiting Worker or adds it to the queue if no suitable Worker is currently
    available.
 
-A Request can only pass validation if the active Worker fleet has the capability
-to handle it. However, this does not guarantee that a suitable Worker is
-currently available to execute it.
-
 Requests that cannot be assigned immediately remain queued. When a Worker
 finishes its current Assignment, the conductor checks the queue and can assign
 an eligible queued Request to that Worker.
@@ -243,7 +239,7 @@ Example while running:
 {
   "requestId": "request-123",
   "status": "RUNNING",
-  "replyAfter": 30,
+  "replyAfter": 30
 }
 ```
 
@@ -309,33 +305,19 @@ Relevant errors:
 The conductor handles cancellation as follows:
 
 - It checks whether the Request has an assigned Worker.
-- If a Worker is assigned, the conductor sends that Worker a `CANCEL`
-  message identifying the Assignment.
-- The Request is removed from the queue and its metadata records that
-  it was cancelled.
-- If no Worker is assigned, the Request is simply removed from the
-  queue and its metadata records the cancellation.
+- If a Worker is assigned, the conductor invalidates the Assignment and sends that Worker a `CANCEL` message identifying the Assignment.
+- The Request is removed from the queue and its metadata records that it was cancelled.
+- If no Worker is assigned, the Request is simply removed from the queue and its metadata records the cancellation.
 - If the Request's result is already available, cancellation fails.
 
-The conductor's invalidation of an Assignment is authoritative.
-An invalidated Assignment is recorded as `CANCELED`, and any subsequent
-result from it is rejected.
+The conductor's invalidation of an Assignment is authoritative. An invalidated Assignment is recorded as `CANCELED`, and any subsequent result from it is rejected. The Worker handles cancellation cooperatively; receiving `CANCEL` does not determine whether the Assignment remains valid.
 
-Cancellation does not introduce a new persistent Request status. The
-existing Request statuses remain `QUEUED`, `RUNNING`, `SUCCEEDED`,
-and `FAILED`.
+Cancellation does not introduce a new persistent Request status. The existing Request statuses remain `QUEUED`, `RUNNING`, `SUCCEEDED`, and `FAILED`.
 
 Possible HTTP responses are:
 
-- `202 Accepted` if the conductor accepts a cancellation request while it can
-  still be processed.
+- `202 Accepted` if the conductor accepts a cancellation request while it can still be processed.
 - `404 Not Found` if `requestId` does not identify a Request.
-- `409 Conflict` if the Request is already in a terminal status or cancellation
-  is no longer possible under lifecycle rules.
-- `401 Unauthorized` or `403 Forbidden` when requester authentication is
-  configured and the requester is not authorized to cancel the Request.
+- `409 Conflict` if the Request is already in a terminal status or cancellation is no longer possible under lifecycle rules.
+- `401 Unauthorized` or `403 Forbidden` when requester authentication is configured and the requester is not authorized to cancel the Request.
 - `503 Service Unavailable` if cancellation cannot currently be processed.
-
-The exact persistent and client-visible representation of accepted cancellation
-remains unresolved and must be decided in the lifecycle or data-model
-documentation before implementation.
