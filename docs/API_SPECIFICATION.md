@@ -139,7 +139,11 @@ Supported type/operator combinations are:
 | `integer` | `equals`, `notEquals`, `lessThan`, `lessThanOrEqual`, `greaterThan`, `greaterThanOrEqual` |
 | `number` | `equals`, `notEquals`, `lessThan`, `lessThanOrEqual`, `greaterThan`, `greaterThanOrEqual` |
 | `string` | `equals`, `notEquals`, `in`, `notIn` |
+| `case_string` | `equals`, `notEquals`, `in`, `notIn` |
 | `array` | `contains`, `notContains` |
+
+string comparisons do not use case sensitivity while case_strings do use case sensitivity. There are no
+separate case-sensitive or case-insensitive operator names.
 
 Without an operator, a requirement accepts any non-null value of its declared
 type. Requirements within a declaration use AND semantics. Multiple declarations

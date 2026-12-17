@@ -343,9 +343,10 @@ Multiple entries with the same `name` therefore represent alternative acceptance
 | `integer` | `equals`, `notEquals`, `lessThan`, `lessThanOrEqual`, `greaterThan`, `greaterThanOrEqual` |
 | `number` | `equals`, `notEquals`, `lessThan`, `lessThanOrEqual`, `greaterThan`, `greaterThanOrEqual` |
 | `string` | `equals`, `notEquals`, `in`, `notIn` |
+| `case_string` | `equals`, `notEquals`, `in`, `notIn` |
 | `array` | `contains`, `notContains` |
 
-String comparisons use a configurable case-sensitivity setting. There are no
+string comparisons do not use case sensitivity while case_strings do use case sensitivity. There are no
 separate case-sensitive or case-insensitive operator names.
 
 An `integer` is a mathematically whole number. A `number` may include fractional

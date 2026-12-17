@@ -208,6 +208,7 @@ The following information is runtime-only:
 - Current registered Worker capacity.
 - Heartbeat slot state.
 - The derived fleet capability catalogue and consolidation structure.
+- Pending Worker authentication key replacements.
 - Other transient scheduling state.
 
 The conductor rebuilds active capability information as Workers register.
@@ -361,8 +362,7 @@ The intended policy is:
 - The conductor stores the outcome before sending `ACKNOWLEDGED` for that Assignment.
 - Workers retain pending `COMPLETED` and `FAILED` outcomes and retransmit the original outcome until acknowledgement is received.
 - If acknowledgement is lost, retransmission is acknowledged and is not treated as a new outcome.
-- Multiple valid outcomes for the same still-valid Assignment replace the stored outcome before requester retrieval; the newest outcome wins.
-- Once the requester has retrieved the outcome, later outcomes for that Assignment are discarded.
+- Once an outcome has been recorded for an Assignment, subsequent submissions for that Assignment are treated as duplicates and acknowledged without replacing the recorded outcome.
 - Outcomes from invalidated or superseded Assignments are always discarded.
 - The requester can retrieve the outcome through a status check. Result strings remain available permanently, while file contents are available only until their retention period expires.
 - File retention duration is an orchestrator configuration setting expressed as a multiplier of the `replyAfter` polling interval. The exact multiplier remains to be defined.
