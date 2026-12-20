@@ -1,0 +1,52 @@
+name: Conductor CI
+
+on:
+  push:
+    branches:
+      - "**"
+    paths:
+      - "conductor/**"
+      - ".github/workflows/conductor.yml"
+
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "conductor/**"
+      - ".github/workflows/conductor.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test conductor
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: conductor
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build and test
+        run: ./gradlew build
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conductor-test-reports
+          path: conductor/build/reports/tests/
+          if-no-files-found: ignore
