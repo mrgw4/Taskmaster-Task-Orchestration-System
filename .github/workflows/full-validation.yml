@@ -1,0 +1,37 @@
+name: Full Project Validation
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  conductor:
+    name: Validate conductor
+    uses: ./.github/workflows/conductor.yml
+
+  python-worker:
+    name: Validate Python worker
+    uses: ./.github/workflows/python-worker.yml
+
+  validation-result:
+    name: Full validation result
+    if: always()
+    needs:
+      - conductor
+      - python-worker
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check validation results
+        run: |
+          if [[ "${{ needs.conductor.result }}" != "success" ||
+                "${{ needs.python-worker.result }}" != "success" ]]; then
+            echo "One or more validation workflows failed."
+            exit 1
+          fi
+
+          echo "All project validation workflows passed."
