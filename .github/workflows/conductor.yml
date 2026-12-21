@@ -1,16 +1,11 @@
 name: Conductor CI
 
 on:
+  workflow_call:
+
   push:
     branches:
       - "**"
-    paths:
-      - "conductor/**"
-      - ".github/workflows/conductor.yml"
-
-  pull_request:
-    branches:
-      - main
     paths:
       - "conductor/**"
       - ".github/workflows/conductor.yml"
