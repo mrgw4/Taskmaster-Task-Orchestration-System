@@ -17,19 +17,25 @@ jobs:
     name: Validate Python worker
     uses: ./.github/workflows/python-worker.yml
 
+  infrastructure:
+    name: Validate infrastructure
+    uses: ./.github/workflows/infrastructure.yml
+
   validation-result:
     name: Full validation result
     if: always()
     needs:
       - conductor
       - python-worker
+      - infrastructure
     runs-on: ubuntu-latest
 
     steps:
       - name: Check validation results
         run: |
           if [[ "${{ needs.conductor.result }}" != "success" ||
-                "${{ needs.python-worker.result }}" != "success" ]]; then
+                "${{ needs.python-worker.result }}" != "success" ||
+                "${{ needs.infrastructure.result }}" != "success" ]]; then
             echo "One or more validation workflows failed."
             exit 1
           fi
