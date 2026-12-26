@@ -1,0 +1,49 @@
+version: 2
+
+updates:
+  # Java / Gradle dependencies
+  - package-ecosystem: gradle
+    directory: /conductor
+    schedule:
+      interval: weekly
+    labels:
+      - dependencies
+      - java
+
+  # Python dependencies
+  - package-ecosystem: pip
+    directory: /workers/python
+    schedule:
+      interval: weekly
+    labels:
+      - dependencies
+      - python
+
+  # Docker base images
+  - package-ecosystem: docker
+    directories:
+      - /conductor
+      - /workers/python
+    schedule:
+      interval: weekly
+    labels:
+      - dependencies
+      - docker
+
+  # Docker Compose images
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    labels:
+      - dependencies
+      - docker
+
+  # GitHub Actions
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    labels:
+      - dependencies
+      - github-actions
