@@ -1,4 +1,4 @@
-FROM gradle:9.7.1-jdk25 AS build
+FROM gradle:9.9.4-jdk25 AS build
 
 WORKDIR /workspace
 COPY gradlew settings.gradle build.gradle ./
