@@ -31,7 +31,7 @@ updates:
       - docker
 
   # Docker Compose images
-  - package-ecosystem: docker
+  - package-ecosystem: docker-compose
     directory: /
     schedule:
       interval: weekly
