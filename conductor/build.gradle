@@ -2,6 +2,7 @@ plugins {
     id 'java'
     id 'org.springframework.boot' version '4.2.0'
     id 'io.spring.dependency-management' version '1.1.7'
+    id 'org.sonarqube' version '7.6.0.18749'
 }
 
 group = 'com.taskmaster'
@@ -15,6 +16,10 @@ java {
 
 repositories {
     mavenCentral()
+}
+
+dependencyLocking {
+    lockAllConfigurations()
 }
 
 dependencies {
@@ -31,4 +36,13 @@ tasks.named('bootJar') {
 
 tasks.named('test') {
     useJUnitPlatform()
+}
+
+sonar {
+    properties {
+        property "sonar.projectKey", "mrgw4_Taskmaster-Task-Orchestration-System"
+        property "sonar.organization", "mrgw4"
+        property "sonar.projectBaseDir", rootProject.projectDir.parentFile.absolutePath
+        property "sonar.gradle.scanAll", "true"
+    }
 }

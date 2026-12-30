@@ -5,7 +5,7 @@
 **/__pycache__/
 **/*.egg-info/
 **/*.py[cod]
-**/.venv/
 .idea/
 .vscode/
 *.iml
+**/.venv*/git ls-remote https://github.com/SonarSource/sonarqube-auth-action.git "refs/tags/v1.2" "refs/tags/v1.2^{}"

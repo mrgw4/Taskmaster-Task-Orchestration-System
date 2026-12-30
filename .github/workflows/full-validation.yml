@@ -17,6 +17,13 @@ jobs:
     name: Validate Python worker
     uses: ./.github/workflows/python-worker.yml
 
+  sonarqube:
+    name: Analyze with SonarQube
+    uses: ./.github/workflows/sonarqube.yml
+    permissions:
+      contents: read
+      id-token: write
+
   infrastructure:
     name: Validate infrastructure
     uses: ./.github/workflows/infrastructure.yml
@@ -28,6 +35,7 @@ jobs:
       - conductor
       - python-worker
       - infrastructure
+      - sonarqube
     runs-on: ubuntu-latest
 
     steps:
@@ -35,7 +43,8 @@ jobs:
         run: |
           if [[ "${{ needs.conductor.result }}" != "success" ||
                 "${{ needs.python-worker.result }}" != "success" ||
-                "${{ needs.infrastructure.result }}" != "success" ]]; then
+                "${{ needs.infrastructure.result }}" != "success" ||
+                "${{ needs.sonarqube.result }}" != "success" ]]; then
             echo "One or more validation workflows failed."
             exit 1
           fi
