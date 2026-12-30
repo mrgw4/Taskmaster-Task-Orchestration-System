@@ -5,19 +5,43 @@ updates:
   - package-ecosystem: gradle
     directory: /conductor
     schedule:
-      interval: weekly
+      interval: monthly
+    open-pull-requests-limit: 1
     labels:
       - dependencies
       - java
+    groups:
+      gradle-dependencies:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
 
   # Python dependencies
   - package-ecosystem: pip
     directory: /workers/python
     schedule:
-      interval: weekly
+      interval: monthly
+    open-pull-requests-limit: 1
     labels:
       - dependencies
       - python
+    groups:
+      python-dependencies:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
 
   # Docker base images
   - package-ecosystem: docker
@@ -25,25 +49,61 @@ updates:
       - /conductor
       - /workers/python
     schedule:
-      interval: weekly
+      interval: monthly
+    open-pull-requests-limit: 1
     labels:
       - dependencies
       - docker
+    groups:
+      docker-images:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
 
   # Docker Compose images
   - package-ecosystem: docker-compose
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
+    open-pull-requests-limit: 1
     labels:
       - dependencies
       - docker
+    groups:
+      compose-images:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
 
   # GitHub Actions
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
+    open-pull-requests-limit: 1
     labels:
       - dependencies
       - github-actions
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
