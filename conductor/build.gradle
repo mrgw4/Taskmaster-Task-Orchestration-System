@@ -1,5 +1,6 @@
 plugins {
     id 'java'
+    id 'jacoco'
     id 'org.springframework.boot' version '4.2.1'
     id 'io.spring.dependency-management' version '1.1.7'
     id 'org.sonarqube' version '7.6.0.18749'
@@ -59,11 +60,39 @@ tasks.register('integrationTest', Test) {
     outputs.upToDateWhen { false }
 }
 
+tasks.register('unitTestCoverage', JacocoReport) {
+    dependsOn tasks.named('test')
+
+    executionData(tasks.named('test').get())
+    sourceDirectories.from(sourceSets.main.allSource.srcDirs)
+    classDirectories.from(sourceSets.main.output)
+
+    reports {
+        xml.required = true
+        html.required = true
+    }
+}
+
+tasks.register('integrationTestCoverage', JacocoReport) {
+    dependsOn tasks.named('integrationTest')
+
+    executionData(tasks.named('integrationTest').get())
+    sourceDirectories.from(sourceSets.main.allSource.srcDirs)
+    classDirectories.from(sourceSets.main.output)
+
+    reports {
+        xml.required = true
+        html.required = true
+    }
+}
+
 sonar {
     properties {
         property "sonar.projectKey", "mrgw4_Taskmaster-Task-Orchestration-System"
         property "sonar.organization", "mrgw4"
         property "sonar.projectBaseDir", rootProject.projectDir.parentFile.absolutePath
         property "sonar.gradle.scanAll", "true"
+        property "sonar.coverage.jacoco.xmlReportPaths",
+            layout.buildDirectory.file("reports/jacoco/unitTestCoverage/unitTestCoverage.xml").get().asFile.absolutePath
     }
 }

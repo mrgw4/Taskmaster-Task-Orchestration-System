@@ -41,6 +41,19 @@ public record Worker(String workerId,
         return 31 * result + Arrays.hashCode(activeKeyHash);
     }
 
+    @Override
+    public String toString() {
+        return "Worker[" +
+            "workerId=" + workerId +
+            ", activeKeyHash=[REDACTED]" +
+            ", activeKeyExpiry=" + activeKeyExpiry +
+            ", name=" + name +
+            ", createdAt=" + createdAt +
+            ", lastSeenAt=" + lastSeenAt +
+            ", removedAt=" + removedAt +
+            "]";
+    }
+
     private static byte[] copy(byte[] value) {
         return value == null ? null : Arrays.copyOf(value, value.length);
     }
