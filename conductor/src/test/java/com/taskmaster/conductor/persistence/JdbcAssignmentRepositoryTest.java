@@ -175,6 +175,74 @@ class JdbcAssignmentRepositoryTest {
     }
 
     @Test
+    void rowMapperMapsNullableJsonPayloads() throws Exception {
+        ResultSet resultSet = mock(ResultSet.class);
+
+        when(resultSet.getString("request_id")).thenReturn("request-a");
+        when(resultSet.getString("assignment_id")).thenReturn("request-a_1");
+        when(resultSet.getString("worker_id")).thenReturn("worker-a");
+        when(resultSet.getString("status")).thenReturn("RUNNING");
+        when(resultSet.getTimestamp("assigned_at"))
+            .thenReturn(Timestamp.from(NOW));
+        when(resultSet.getTimestamp("finished_at"))
+            .thenReturn(Timestamp.from(NOW.plusSeconds(10)));
+        when(resultSet.getString("result_payload")).thenReturn(null);
+        when(resultSet.getString("failure_information")).thenReturn(null);
+
+        when(
+            jdbcTemplate.query(
+                anyString(),
+                ArgumentMatchers.<RowMapper<Assignment>>any(),
+                eq("request-a_1")
+            )
+        ).thenAnswer(invocation -> {
+            RowMapper<Assignment> rowMapper = invocation.getArgument(1);
+            return List.of(rowMapper.mapRow(resultSet, 0));
+        });
+
+        Assignment mapped = repository.findById("request-a_1").orElseThrow();
+
+        assertNull(mapped.resultPayload());
+        assertNull(mapped.failureInformation());
+    }
+
+    @Test
+    void rowMapperMapsNullFinishedTimestamp() throws Exception {
+        ResultSet resultSet = mock(ResultSet.class);
+        JsonNode resultPayload = JSON_MAPPER.readTree("{\"value\":1}");
+        JsonNode failureInformation = JSON_MAPPER.readTree("{\"reason\":\"failed\"}");
+
+        when(resultSet.getString("request_id")).thenReturn("request-a");
+        when(resultSet.getString("assignment_id")).thenReturn("request-a_1");
+        when(resultSet.getString("worker_id")).thenReturn("worker-a");
+        when(resultSet.getString("status")).thenReturn("RUNNING");
+        when(resultSet.getTimestamp("assigned_at"))
+            .thenReturn(Timestamp.from(NOW));
+        when(resultSet.getTimestamp("finished_at")).thenReturn(null);
+        when(resultSet.getString("result_payload"))
+            .thenReturn(resultPayload.toString());
+        when(resultSet.getString("failure_information"))
+            .thenReturn(failureInformation.toString());
+
+        when(
+            jdbcTemplate.query(
+                anyString(),
+                ArgumentMatchers.<RowMapper<Assignment>>any(),
+                eq("request-a_1")
+            )
+        ).thenAnswer(invocation -> {
+            RowMapper<Assignment> rowMapper = invocation.getArgument(1);
+            return List.of(rowMapper.mapRow(resultSet, 0));
+        });
+
+        Assignment mapped = repository.findById("request-a_1").orElseThrow();
+
+        assertNull(mapped.finishedAt());
+        assertEquals(resultPayload, mapped.resultPayload());
+        assertEquals(failureInformation, mapped.failureInformation());
+    }
+
+    @Test
     void findAllByRequestIdReturnsJdbcTemplateResults() {
         List<Assignment> expected = List.of(
             new Assignment(
@@ -266,6 +334,27 @@ class JdbcAssignmentRepositoryTest {
         ).thenReturn(1);
 
         assertTrue(
+            repository.recordFailure(
+                "request-a_1",
+                failure,
+                NOW
+            )
+        );
+    }
+
+    @Test
+    void recordFailureReturnsFalseForZeroUpdatedRows() {
+        JsonNode failure = JSON_MAPPER.readTree("{\"reason\":\"failed\"}");
+        when(
+            jdbcTemplate.update(
+                anyString(),
+                eq(Timestamp.from(NOW)),
+                eq(failure.toString()),
+                eq("request-a_1")
+            )
+        ).thenReturn(0);
+
+        assertFalse(
             repository.recordFailure(
                 "request-a_1",
                 failure,
