@@ -5,6 +5,13 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -12,13 +19,18 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -33,6 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CorePersistenceIntegrationTest {
 
     private static final Instant NOW = Instant.parse("2026-12-31T00:00:00Z");
+    private static final JsonMapper JSON_MAPPER = JsonMapper.builder().build();
 
     @SuppressWarnings("resource")
     @Container
@@ -62,6 +75,9 @@ class CorePersistenceIntegrationTest {
 
     @Autowired
     private WorkerRepository workerRepository;
+
+    @Autowired
+    private AssignmentRepository assignmentRepository;
 
     @Test
     void flywayAppliesV1AndRecordsItInHistory() {
@@ -506,6 +522,351 @@ class CorePersistenceIntegrationTest {
     }
 
     @Test
+    void assignmentCreationGeneratesSequenceAndPersistsCounter() {
+        insertJob("assignment_sequence");
+        insertWorker("assignment_sequence_worker");
+        insertRequest("assignment_sequence_request", "assignment_sequence");
+
+        Assignment first = assignmentRepository.create(
+            "assignment_sequence_request",
+            "assignment_sequence_worker",
+            NOW
+        );
+        Assignment second = assignmentRepository.create(
+            "assignment_sequence_request",
+            "assignment_sequence_worker",
+            NOW.plusSeconds(10)
+        );
+
+        assertEquals("assignment_sequence_request_1", first.assignmentId());
+        assertEquals("assignment_sequence_request_2", second.assignmentId());
+        assertEquals("RUNNING", first.status());
+        assertEquals("RUNNING", second.status());
+
+        Long nextNumber = jdbcTemplate.queryForObject(
+            "SELECT next_assignment_number FROM requests WHERE request_id = ?",
+            Long.class,
+            "assignment_sequence_request"
+        );
+        assertEquals(3L, nextNumber);
+    }
+
+    @Test
+    void assignmentCreationForMissingRequestIsRejected() {
+        assertThrows(
+            EmptyResultDataAccessException.class,
+            () -> assignmentRepository.create(
+                "missing_assignment_request",
+                "missing_assignment_worker",
+                NOW
+            )
+        );
+    }
+
+    @Test
+    void assignmentCreationForMissingWorkerIsRejected() {
+        insertJob("missing_assignment_worker");
+        insertRequest("missing_assignment_worker_request", "missing_assignment_worker");
+
+        assertThrows(
+            DataIntegrityViolationException.class,
+            () -> assignmentRepository.create(
+                "missing_assignment_worker_request",
+                "missing_assignment_worker",
+                NOW
+            )
+        );
+    }
+
+    @Test
+    void missingAssignmentReturnsEmpty() {
+        assertEquals(
+            Optional.empty(),
+            assignmentRepository.findById("missing_assignment")
+        );
+    }
+
+    @Test
+    void requestAndWorkerHistoryUseDeterministicOrdering() {
+        insertJob("assignment_history");
+        insertWorker("assignment_history_worker");
+        insertRequest("assignment_history_request", "assignment_history");
+
+        Assignment first = assignmentRepository.create(
+            "assignment_history_request",
+            "assignment_history_worker",
+            NOW
+        );
+        Assignment second = assignmentRepository.create(
+            "assignment_history_request",
+            "assignment_history_worker",
+            NOW.plusSeconds(10)
+        );
+        Assignment third = assignmentRepository.create(
+            "assignment_history_request",
+            "assignment_history_worker",
+            NOW.plusSeconds(20)
+        );
+
+        assertEquals(
+            List.of(first.assignmentId(), second.assignmentId(), third.assignmentId()),
+            assignmentRepository.findAllByRequestId("assignment_history_request")
+                .stream()
+                .map(assignment -> assignment.assignmentId())
+                .toList()
+        );
+        assertEquals(
+            List.of(first.assignmentId(), second.assignmentId(), third.assignmentId()),
+            assignmentRepository.findAllByWorkerId("assignment_history_worker")
+                .stream()
+                .map(assignment -> assignment.assignmentId())
+                .toList()
+        );
+    }
+
+    @Test
+    void successfulOutcomeIsRecordedAndFailureIsNull() {
+        insertJob("assignment_success");
+        insertWorker("assignment_success_worker");
+        insertRequest("assignment_success_request", "assignment_success");
+        Assignment assignment = assignmentRepository.create(
+            "assignment_success_request",
+            "assignment_success_worker",
+            NOW
+        );
+        JsonNode payload = JSON_MAPPER.readTree("{\"value\":1}");
+
+        assertTrue(
+            assignmentRepository.recordSuccess(
+                assignment.assignmentId(),
+                payload,
+                NOW.plusSeconds(10)
+            )
+        );
+
+        Assignment stored = assignmentRepository.findById(assignment.assignmentId()).orElseThrow();
+        assertEquals("SUCCEEDED", stored.status());
+        assertEquals(payload, stored.resultPayload());
+        assertNull(stored.failureInformation());
+        assertEquals(NOW.plusSeconds(10), stored.finishedAt());
+    }
+
+    @Test
+    void failedOutcomeIsRecordedAndResultIsNull() {
+        insertJob("assignment_failure");
+        insertWorker("assignment_failure_worker");
+        insertRequest("assignment_failure_request", "assignment_failure");
+        Assignment assignment = assignmentRepository.create(
+            "assignment_failure_request",
+            "assignment_failure_worker",
+            NOW
+        );
+        JsonNode failure = JSON_MAPPER.readTree("{\"reason\":\"failed\"}");
+
+        assertTrue(
+            assignmentRepository.recordFailure(
+                assignment.assignmentId(),
+                failure,
+                NOW.plusSeconds(10)
+            )
+        );
+
+        Assignment stored = assignmentRepository.findById(assignment.assignmentId()).orElseThrow();
+        assertEquals("FAILED", stored.status());
+        assertNull(stored.resultPayload());
+        assertEquals(failure, stored.failureInformation());
+        assertEquals(NOW.plusSeconds(10), stored.finishedAt());
+    }
+
+    @Test
+    void nullResultAndFailurePayloadsArePreserved() {
+        insertJob("assignment_null_payload");
+        insertWorker("assignment_null_payload_worker");
+        insertRequest("assignment_null_payload_request", "assignment_null_payload");
+        Assignment success = assignmentRepository.create(
+            "assignment_null_payload_request",
+            "assignment_null_payload_worker",
+            NOW
+        );
+        assertTrue(
+            assignmentRepository.recordSuccess(
+                success.assignmentId(),
+                null,
+                NOW.plusSeconds(10)
+            )
+        );
+        assertNull(assignmentRepository.findById(success.assignmentId()).orElseThrow().resultPayload());
+
+        Assignment failure = assignmentRepository.create(
+            "assignment_null_payload_request",
+            "assignment_null_payload_worker",
+            NOW.plusSeconds(20)
+        );
+        assertTrue(
+            assignmentRepository.recordFailure(
+                failure.assignmentId(),
+                null,
+                NOW.plusSeconds(30)
+            )
+        );
+        assertNull(assignmentRepository.findById(failure.assignmentId()).orElseThrow().failureInformation());
+    }
+
+    @Test
+    void cancellationClearsPayloadsAndTerminalOutcomeCannotBeOverwritten() {
+        insertJob("assignment_cancellation");
+        insertWorker("assignment_cancellation_worker");
+        insertRequest("assignment_cancellation_request", "assignment_cancellation");
+        Assignment assignment = assignmentRepository.create(
+            "assignment_cancellation_request",
+            "assignment_cancellation_worker",
+            NOW
+        );
+
+        assertTrue(
+            assignmentRepository.cancel(
+                assignment.assignmentId(),
+                NOW.plusSeconds(10)
+            )
+        );
+        assertFalse(
+            assignmentRepository.recordFailure(
+                assignment.assignmentId(),
+                JSON_MAPPER.readTree("{\"reason\":\"late\"}"),
+                NOW.plusSeconds(20)
+            )
+        );
+        assertFalse(
+            assignmentRepository.recordSuccess(
+                assignment.assignmentId(),
+                JSON_MAPPER.readTree("{\"value\":2}"),
+                NOW.plusSeconds(20)
+            )
+        );
+
+        Assignment stored = assignmentRepository.findById(assignment.assignmentId()).orElseThrow();
+        assertEquals("CANCELED", stored.status());
+        assertNull(stored.resultPayload());
+        assertNull(stored.failureInformation());
+    }
+
+    @Test
+    void successfulTerminalOutcomeCannotBeOverwritten() {
+        insertJob("assignment_terminal");
+        insertWorker("assignment_terminal_worker");
+        insertRequest("assignment_terminal_request", "assignment_terminal");
+        Assignment assignment = assignmentRepository.create(
+            "assignment_terminal_request",
+            "assignment_terminal_worker",
+            NOW
+        );
+        JsonNode payload = JSON_MAPPER.readTree("{\"value\":1}");
+
+        assertTrue(
+            assignmentRepository.recordSuccess(
+                assignment.assignmentId(),
+                payload,
+                NOW.plusSeconds(10)
+            )
+        );
+        assertFalse(
+            assignmentRepository.recordFailure(
+                assignment.assignmentId(),
+                JSON_MAPPER.readTree("{\"reason\":\"late\"}"),
+                NOW.plusSeconds(20)
+            )
+        );
+        assertFalse(
+            assignmentRepository.cancel(
+                assignment.assignmentId(),
+                NOW.plusSeconds(20)
+            )
+        );
+
+        Assignment stored = assignmentRepository.findById(assignment.assignmentId()).orElseThrow();
+        assertEquals("SUCCEEDED", stored.status());
+        assertEquals(payload, stored.resultPayload());
+        assertNull(stored.failureInformation());
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void failedInsertionDoesNotConsumeSequenceNumber() {
+        String requestId = "failed_insert_sequence_request";
+        String workerId = "failed_insert_sequence_worker";
+        String jobName = "failed_insert_sequence";
+
+        try {
+            insertJob(jobName);
+            insertWorker(workerId);
+            insertRequest(requestId, jobName);
+
+            Assignment first = assignmentRepository.create(requestId, workerId, NOW);
+            assertEquals(requestId + "_1", first.assignmentId());
+
+            assertThrows(
+                DataIntegrityViolationException.class,
+                () -> assignmentRepository.create(requestId, "missing_worker", NOW.plusSeconds(10))
+            );
+
+            Assignment second = assignmentRepository.create(
+                requestId,
+                workerId,
+                NOW.plusSeconds(20)
+            );
+            assertEquals(requestId + "_2", second.assignmentId());
+        } finally {
+            cleanupAssignmentData(requestId, workerId, jobName);
+        }
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void concurrentCreationAllocatesDistinctSequenceNumbers() throws Exception {
+        String requestId = "concurrent_sequence_request";
+        String workerId = "concurrent_sequence_worker";
+        String jobName = "concurrent_sequence";
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        try {
+            insertJob(jobName);
+            insertWorker(workerId);
+            insertRequest(requestId, jobName);
+
+            CountDownLatch ready = new CountDownLatch(2);
+            CountDownLatch start = new CountDownLatch(1);
+            Callable<Assignment> create = () -> {
+                ready.countDown();
+                start.await(10, TimeUnit.SECONDS);
+                return assignmentRepository.create(requestId, workerId, NOW);
+            };
+
+            Future<Assignment> firstFuture = executor.submit(create);
+            Future<Assignment> secondFuture = executor.submit(create);
+            ready.await(10, TimeUnit.SECONDS);
+            start.countDown();
+
+            Assignment first = firstFuture.get(10, TimeUnit.SECONDS);
+            Assignment second = secondFuture.get(10, TimeUnit.SECONDS);
+
+            assertEquals(
+                Set.of(requestId + "_1", requestId + "_2"),
+                Set.of(first.assignmentId(), second.assignmentId())
+            );
+
+            Long nextNumber = jdbcTemplate.queryForObject(
+                "SELECT next_assignment_number FROM requests WHERE request_id = ?",
+                Long.class,
+                requestId
+            );
+            assertEquals(3L, nextNumber);
+        } finally {
+            executor.shutdownNow();
+            cleanupAssignmentData(requestId, workerId, jobName);
+        }
+    }
+
+    @Test
     void activeWorkerCreationAndRetrievalPreservesFields() {
         byte[] hash = new byte[32];
         hash[0] = 9;
@@ -626,6 +987,28 @@ class CorePersistenceIntegrationTest {
         assertFalse(workerRepository.updateLastSeenAt("missing_worker", NOW.plusSeconds(50)));
         assertFalse(workerRepository.replaceActiveKey("missing_worker", new byte[32], NOW.plusSeconds(7200)));
         assertFalse(workerRepository.remove("missing_worker", NOW.plusSeconds(60)));
+    }
+
+    private void cleanupAssignmentData(
+        String requestId,
+        String workerId,
+        String jobName) {
+        jdbcTemplate.update(
+            "DELETE FROM assignments WHERE request_id = ?",
+            requestId
+        );
+        jdbcTemplate.update(
+            "DELETE FROM requests WHERE request_id = ?",
+            requestId
+        );
+        jdbcTemplate.update(
+            "DELETE FROM workers WHERE worker_id = ?",
+            workerId
+        );
+        jdbcTemplate.update(
+            "DELETE FROM jobs WHERE job_name = ?",
+            jobName
+        );
     }
 
     private void insertJob(String jobName) {
