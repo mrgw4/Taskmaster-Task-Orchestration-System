@@ -29,6 +29,7 @@ dependencies {
     implementation 'org.flywaydb:flyway-core'
     implementation 'org.flywaydb:flyway-database-postgresql'
     implementation 'org.springframework.boot:spring-boot-flyway'
+    implementation 'org.jspecify:jspecify'
     runtimeOnly 'org.postgresql:postgresql'
 
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
@@ -71,6 +72,55 @@ tasks.register('unitTestCoverage', JacocoReport) {
         xml.required = true
         html.required = true
     }
+
+    doLast {
+        def xmlFile = reports.xml.outputLocation.get().asFile
+        def parser = new groovy.xml.XmlSlurper()
+
+        parser.setFeature(
+            'http://apache.org/xml/features/disallow-doctype-decl',
+            false
+        )
+        parser.setFeature(
+            'http://xml.org/sax/features/external-general-entities',
+            false
+        )
+        parser.setFeature(
+            'http://xml.org/sax/features/external-parameter-entities',
+            false
+        )
+        parser.setFeature(
+            'http://apache.org/xml/features/nonvalidating/load-external-dtd',
+            false
+        )
+
+        def report = parser.parse(xmlFile)
+
+        println ''
+        println 'Unit Test Coverage Summary'
+        println '--------------------------'
+
+        ['INSTRUCTION', 'BRANCH', 'LINE', 'METHOD'].each { type ->
+            def counter = report.counter.find { it.@type == type }
+
+            if (counter) {
+                def covered = counter.@covered.toLong()
+                def missed = counter.@missed.toLong()
+                def total = covered + missed
+                def percentage = total == 0 ? 100.0 : covered * 100.0 / total
+
+                println String.format(
+                    '%-12s %4d / %4d covered (%6.2f%%)',
+                    type,
+                    covered,
+                    total,
+                    percentage
+                )
+            }
+        }
+
+        println ''
+    }
 }
 
 tasks.register('integrationTestCoverage', JacocoReport) {
@@ -83,6 +133,55 @@ tasks.register('integrationTestCoverage', JacocoReport) {
     reports {
         xml.required = true
         html.required = true
+    }
+
+    doLast {
+        def xmlFile = reports.xml.outputLocation.get().asFile
+        def parser = new groovy.xml.XmlSlurper()
+
+        parser.setFeature(
+            'http://apache.org/xml/features/disallow-doctype-decl',
+            false
+        )
+        parser.setFeature(
+            'http://xml.org/sax/features/external-general-entities',
+            false
+        )
+        parser.setFeature(
+            'http://xml.org/sax/features/external-parameter-entities',
+            false
+        )
+        parser.setFeature(
+            'http://apache.org/xml/features/nonvalidating/load-external-dtd',
+            false
+        )
+
+        def report = parser.parse(xmlFile)
+
+        println ''
+        println 'Integration Test Coverage Summary'
+        println '--------------------------'
+
+        ['INSTRUCTION', 'BRANCH', 'LINE', 'METHOD'].each { type ->
+            def counter = report.counter.find { it.@type == type }
+
+            if (counter) {
+                def covered = counter.@covered.toLong()
+                def missed = counter.@missed.toLong()
+                def total = covered + missed
+                def percentage = total == 0 ? 100.0 : covered * 100.0 / total
+
+                println String.format(
+                    '%-12s %4d / %4d covered (%6.2f%%)',
+                    type,
+                    covered,
+                    total,
+                    percentage
+                )
+            }
+        }
+
+        println ''
     }
 }
 

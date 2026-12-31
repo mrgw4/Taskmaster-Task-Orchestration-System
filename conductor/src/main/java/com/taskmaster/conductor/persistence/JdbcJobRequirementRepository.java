@@ -6,6 +6,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
+/**
+ * PostgreSQL JDBC implementation of {@link JobRequirementRepository}.
+ */
 @Repository
 public class JdbcJobRequirementRepository implements JobRequirementRepository {
     private static final String INSERT =
@@ -41,10 +44,18 @@ public class JdbcJobRequirementRepository implements JobRequirementRepository {
 
     private final JdbcTemplate jdbcTemplate;
 
+    /**
+     * Creates a repository using the supplied Spring JDBC template.
+     *
+     * @param jdbcTemplate (JdbcTemplate) configured PostgreSQL JDBC template
+     */
     public JdbcJobRequirementRepository(JdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public void add(JobRequirement requirement) {
         jdbcTemplate.update(
@@ -56,6 +67,9 @@ public class JdbcJobRequirementRepository implements JobRequirementRepository {
         );
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public List<JobRequirement> findAllByJobName(String jobName) {
         return jdbcTemplate.query(

@@ -76,3 +76,64 @@ development defaults; do not commit a populated `.env` file.
 - Never weaken, remove or bypass existing tests to make a build pass.
 - Run the relevant checks after making changes.
 - Treat test failures as blockers; do not proceed as though the implementation is complete.
+
+## Java Documentation (Javadoc)
+
+All production Java code must use Javadoc documentation for public classes, interfaces, records, enums, constructors and methods.
+
+### General format
+
+- Begin with a concise description of the documented element.
+- Add further paragraphs where necessary to explain behaviour, constraints, side effects, guarantees or important implementation contracts.
+- Use standard Javadoc tags in the following order:
+  1. `@throws`
+  2. `@param`
+  3. `@return`
+- Omit tags that do not apply.
+
+### Parameters
+
+Every `@param` entry must begin its description with the declared Java type in parentheses.
+
+Example:
+
+```java
+/**
+ * Removes a request from the queue.
+ *
+ * @param requestId (String) the unique identifier of the request to remove
+ * @return (boolean) true if the request was found and removed; false otherwise
+ */
+```
+
+### Return values
+
+- Every non-void method must have an `@return` entry.
+- Every `@return` description must begin with the declared Java return type in parentheses.
+- Describe meaningful outcomes, including empty collections, optional values and nullability where applicable.
+- Void methods must not have an `@return` entry.
+
+### Exceptions
+
+- Document relevant exceptions using `@throws`.
+- Explain the conditions under which each exception is thrown.
+- Do not document speculative exceptions or exceptions that cannot meaningfully occur under the method's contract.
+
+### Documentation quality
+
+- Document public API contracts rather than simply restating method names.
+- Explain meaningful preconditions, postconditions and side effects.
+- Document ordering, concurrency and thread-safety guarantees where relevant.
+- Include units and time semantics for durations, timestamps and expiry values.
+- Distinguish persistent state from transient runtime state where relevant.
+- Document transaction and atomicity guarantees where callers rely on them.
+- Avoid redundant documentation for trivial getters, generated record methods and straightforward boilerplate.
+- Do not invent guarantees or document intended future behaviour as though it already exists.
+
+### Maintenance
+
+- Add Javadoc when introducing new public production Java code.
+- Review and update existing Javadoc when modifying the associated code.
+- Correct misleading or outdated documentation when encountered.
+- Unrelated undocumented code does not need to be documented as part of an otherwise unrelated change.
+- Preserve accurate existing documentation unless there is a good reason to improve it.
