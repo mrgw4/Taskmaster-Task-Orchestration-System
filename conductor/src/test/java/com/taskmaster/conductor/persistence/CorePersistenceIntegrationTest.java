@@ -28,6 +28,8 @@ import org.springframework.transaction.annotation.Propagation;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import com.taskmaster.conductor.queue.InMemoryRequestQueue;
+import com.taskmaster.conductor.queue.RequestQueueRestorer;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -81,6 +83,12 @@ class CorePersistenceIntegrationTest {
 
     @Autowired
     private RequestRepository requestRepository;
+
+    @Autowired
+    private InMemoryRequestQueue requestQueue;
+
+    @Autowired
+    private RequestQueueRestorer requestQueueRestorer;
 
     @Test
     void flywayAppliesV1AndRecordsItInHistory() {
@@ -528,8 +536,7 @@ class CorePersistenceIntegrationTest {
     void requestCreationAndRetrievalPreservesJsonAndNullableFields() {
         jobRepository.create(new Job("request_repository", null));
         JsonNode requirements = JSON_MAPPER.readTree("{\"record_count\":10}");
-        JsonNode originalRequest =
-            JSON_MAPPER.readTree("{\"jobName\":\"request_repository\"}");
+        JsonNode originalRequest = JSON_MAPPER.readTree("{\"jobName\":\"request_repository\"}");
         Request request = new Request(
             "request_repository_request",
             "request_repository",
@@ -546,8 +553,7 @@ class CorePersistenceIntegrationTest {
 
         requestRepository.create(request);
 
-        Request stored =
-            requestRepository.findById("request_repository_request").orElseThrow();
+        Request stored = requestRepository.findById("request_repository_request").orElseThrow();
         assertEquals(request, stored);
         assertNull(stored.failureReason());
         assertNull(stored.startedAt());
@@ -558,32 +564,40 @@ class CorePersistenceIntegrationTest {
     @Test
     void duplicateRequestIsRejected() {
         jobRepository.create(new Job("duplicate_request", null));
-        requestRepository.create(request(
-            "duplicate_request",
-            "duplicate_request",
-            "QUEUED",
-            NOW
-        ));
-
-        assertThrows(DuplicateKeyException.class, () ->
-            requestRepository.create(request(
+        requestRepository.create(
+            request(
                 "duplicate_request",
                 "duplicate_request",
                 "QUEUED",
-                NOW.plusSeconds(10)
-            ))
+                NOW
+            )
+        );
+
+        assertThrows(
+            DuplicateKeyException.class,
+            () -> requestRepository.create(
+                request(
+                    "duplicate_request",
+                    "duplicate_request",
+                    "QUEUED",
+                    NOW.plusSeconds(10)
+                )
+            )
         );
     }
 
     @Test
     void requestForNonexistentJobIsRejected() {
-        assertThrows(DataIntegrityViolationException.class, () ->
-            requestRepository.create(request(
-                "missing_job_request",
-                "missing_job",
-                "QUEUED",
-                NOW
-            ))
+        assertThrows(
+            DataIntegrityViolationException.class,
+            () -> requestRepository.create(
+                request(
+                    "missing_job_request",
+                    "missing_job",
+                    "QUEUED",
+                    NOW
+                )
+            )
         );
     }
 
@@ -591,31 +605,38 @@ class CorePersistenceIntegrationTest {
     void invalidRequestStatusIsRejected() {
         jobRepository.create(new Job("invalid_request_repository", null));
 
-        assertThrows(DataIntegrityViolationException.class, () ->
-            requestRepository.create(request(
-                "invalid_request_repository",
-                "invalid_request_repository",
-                "INVALID",
-                NOW
-            ))
+        assertThrows(
+            DataIntegrityViolationException.class,
+            () -> requestRepository.create(
+                request(
+                    "invalid_request_repository",
+                    "invalid_request_repository",
+                    "INVALID",
+                    NOW
+                )
+            )
         );
     }
 
     @Test
     void queuedRequestsAreRetrievedInCreationOrder() {
         jobRepository.create(new Job("queued_request_order", null));
-        requestRepository.create(request(
-            "queued_later",
-            "queued_request_order",
-            "QUEUED",
-            NOW.plusSeconds(20)
-        ));
-        requestRepository.create(request(
-            "queued_first",
-            "queued_request_order",
-            "QUEUED",
-            NOW
-        ));
+        requestRepository.create(
+            request(
+                "queued_later",
+                "queued_request_order",
+                "QUEUED",
+                NOW.plusSeconds(20)
+            )
+        );
+        requestRepository.create(
+            request(
+                "queued_first",
+                "queued_request_order",
+                "QUEUED",
+                NOW
+            )
+        );
 
         assertEquals(
             List.of("queued_first", "queued_later"),
@@ -629,24 +650,30 @@ class CorePersistenceIntegrationTest {
     @Test
     void activeRequestsAreRetrievedInCreationOrder() {
         jobRepository.create(new Job("active_request_order", null));
-        requestRepository.create(request(
-            "active_later",
-            "active_request_order",
-            "RUNNING",
-            NOW.plusSeconds(20)
-        ));
-        requestRepository.create(request(
-            "active_first",
-            "active_request_order",
-            "QUEUED",
-            NOW
-        ));
-        requestRepository.create(request(
-            "terminal_request",
-            "active_request_order",
-            "SUCCEEDED",
-            NOW.plusSeconds(30)
-        ));
+        requestRepository.create(
+            request(
+                "active_later",
+                "active_request_order",
+                "RUNNING",
+                NOW.plusSeconds(20)
+            )
+        );
+        requestRepository.create(
+            request(
+                "active_first",
+                "active_request_order",
+                "QUEUED",
+                NOW
+            )
+        );
+        requestRepository.create(
+            request(
+                "terminal_request",
+                "active_request_order",
+                "SUCCEEDED",
+                NOW.plusSeconds(30)
+            )
+        );
 
         assertEquals(
             List.of("active_first", "active_later"),
@@ -661,23 +688,27 @@ class CorePersistenceIntegrationTest {
     void runningWithOutstandingAssignmentQueryReturnsOnlyOutstandingRunningRequests() {
         jobRepository.create(new Job("outstanding_request", null));
         insertWorker("outstanding_request_worker");
-        requestRepository.create(request(
-            "outstanding_request",
-            "outstanding_request",
-            "RUNNING",
-            NOW
-        ));
+        requestRepository.create(
+            request(
+                "outstanding_request",
+                "outstanding_request",
+                "RUNNING",
+                NOW
+            )
+        );
         assignmentRepository.create(
             "outstanding_request",
             "outstanding_request_worker",
             NOW.plusSeconds(10)
         );
-        requestRepository.create(request(
-            "running_without_assignment",
-            "outstanding_request",
-            "RUNNING",
-            NOW.plusSeconds(20)
-        ));
+        requestRepository.create(
+            request(
+                "running_without_assignment",
+                "outstanding_request",
+                "RUNNING",
+                NOW.plusSeconds(20)
+            )
+        );
 
         assertEquals(
             List.of("outstanding_request"),
@@ -692,30 +723,35 @@ class CorePersistenceIntegrationTest {
     @Test
     void lifecycleUpdateExplicitlyReplacesNullableFields() {
         jobRepository.create(new Job("lifecycle_request", null));
-        requestRepository.create(request(
-            "lifecycle_request",
-            "lifecycle_request",
-            "QUEUED",
-            NOW
-        ));
+        requestRepository.create(
+            request(
+                "lifecycle_request",
+                "lifecycle_request",
+                "QUEUED",
+                NOW
+            )
+        );
 
-        assertTrue(requestRepository.updateLifecycle(
-            "lifecycle_request",
-            "RUNNING",
-            "temporary",
-            NOW.plusSeconds(10),
-            null
-        ));
-        assertTrue(requestRepository.updateLifecycle(
-            "lifecycle_request",
-            "FAILED",
-            null,
-            null,
-            NOW.plusSeconds(20)
-        ));
+        assertTrue(
+            requestRepository.updateLifecycle(
+                "lifecycle_request",
+                "RUNNING",
+                "temporary",
+                NOW.plusSeconds(10),
+                null
+            )
+        );
+        assertTrue(
+            requestRepository.updateLifecycle(
+                "lifecycle_request",
+                "FAILED",
+                null,
+                null,
+                NOW.plusSeconds(20)
+            )
+        );
 
-        Request stored =
-            requestRepository.findById("lifecycle_request").orElseThrow();
+        Request stored = requestRepository.findById("lifecycle_request").orElseThrow();
         assertEquals("FAILED", stored.status());
         assertNull(stored.failureReason());
         assertNull(stored.startedAt());
@@ -733,26 +769,31 @@ class CorePersistenceIntegrationTest {
     void authoritativeAssignmentMustBelongToSameRequestThroughRepository() {
         jobRepository.create(new Job("authoritative_repository", null));
         insertWorker("authoritative_repository_worker");
-        requestRepository.create(request(
-            "authoritative_request_a",
-            "authoritative_repository",
-            "QUEUED",
-            NOW
-        ));
-        requestRepository.create(request(
-            "authoritative_request_b",
-            "authoritative_repository",
-            "QUEUED",
-            NOW.plusSeconds(10)
-        ));
+        requestRepository.create(
+            request(
+                "authoritative_request_a",
+                "authoritative_repository",
+                "QUEUED",
+                NOW
+            )
+        );
+        requestRepository.create(
+            request(
+                "authoritative_request_b",
+                "authoritative_repository",
+                "QUEUED",
+                NOW.plusSeconds(10)
+            )
+        );
         Assignment assignment = assignmentRepository.create(
             "authoritative_request_b",
             "authoritative_repository_worker",
             NOW.plusSeconds(20)
         );
 
-        assertThrows(DataIntegrityViolationException.class, () ->
-            requestRepository.updateAuthoritativeAssignment(
+        assertThrows(
+            DataIntegrityViolationException.class,
+            () -> requestRepository.updateAuthoritativeAssignment(
                 "authoritative_request_a",
                 assignment.assignmentId()
             )
@@ -763,32 +804,38 @@ class CorePersistenceIntegrationTest {
     void authoritativeAssignmentUpdateAndClearAreSupported() {
         jobRepository.create(new Job("authoritative_clear", null));
         insertWorker("authoritative_clear_worker");
-        requestRepository.create(request(
-            "authoritative_clear_request",
-            "authoritative_clear",
-            "QUEUED",
-            NOW
-        ));
+        requestRepository.create(
+            request(
+                "authoritative_clear_request",
+                "authoritative_clear",
+                "QUEUED",
+                NOW
+            )
+        );
         Assignment assignment = assignmentRepository.create(
             "authoritative_clear_request",
             "authoritative_clear_worker",
             NOW.plusSeconds(10)
         );
 
-        assertTrue(requestRepository.updateAuthoritativeAssignment(
-            "authoritative_clear_request",
-            assignment.assignmentId()
-        ));
+        assertTrue(
+            requestRepository.updateAuthoritativeAssignment(
+                "authoritative_clear_request",
+                assignment.assignmentId()
+            )
+        );
         assertEquals(
             assignment.assignmentId(),
             requestRepository.findById("authoritative_clear_request")
                 .orElseThrow()
                 .authoritativeAssignmentId()
         );
-        assertTrue(requestRepository.updateAuthoritativeAssignment(
-            "authoritative_clear_request",
-            null
-        ));
+        assertTrue(
+            requestRepository.updateAuthoritativeAssignment(
+                "authoritative_clear_request",
+                null
+            )
+        );
         assertNull(
             requestRepository.findById("authoritative_clear_request")
                 .orElseThrow()
@@ -798,17 +845,21 @@ class CorePersistenceIntegrationTest {
 
     @Test
     void missingLifecycleAndAuthoritativeUpdatesReturnFalse() {
-        assertFalse(requestRepository.updateLifecycle(
-            "missing_request",
-            "RUNNING",
-            null,
-            NOW,
-            null
-        ));
-        assertFalse(requestRepository.updateAuthoritativeAssignment(
-            "missing_request",
-            "missing_assignment"
-        ));
+        assertFalse(
+            requestRepository.updateLifecycle(
+                "missing_request",
+                "RUNNING",
+                null,
+                NOW,
+                null
+            )
+        );
+        assertFalse(
+            requestRepository.updateAuthoritativeAssignment(
+                "missing_request",
+                "missing_assignment"
+            )
+        );
     }
 
     @Test
@@ -1309,8 +1360,7 @@ class CorePersistenceIntegrationTest {
         String requestId,
         String jobName,
         String status,
-        Instant createdAt
-    ) {
+        Instant createdAt) {
         return new Request(
             requestId,
             jobName,
@@ -1383,5 +1433,83 @@ class CorePersistenceIntegrationTest {
             )
             VALUES (?, ?, ?, ?, 'RUNNING', ?)
             """, requestId, assignmentId, assignmentNumber, workerId, Timestamp.from(NOW));
+    }
+
+    @Test
+    void requestQueueRestorationCombinesPersistedRequestsAndOutstandingAssignments() {
+        String jobName = "queue_restoration";
+        String workerId = "queue_restoration_worker";
+
+        String queuedFirst = "queue_restoration_queued_first";
+        String queuedLater = "queue_restoration_queued_later";
+        String runningOutstanding = "queue_restoration_running_outstanding";
+        String runningWithoutAssignment = "queue_restoration_running_without_assignment";
+        String terminal = "queue_restoration_terminal";
+
+        try {
+            jobRepository.create(new Job(jobName, null));
+            insertWorker(workerId);
+
+            requestRepository.create(
+                request(
+                    queuedLater,
+                    jobName,
+                    "QUEUED",
+                    NOW.plusSeconds(20)
+                )
+            );
+            requestRepository.create(
+                request(
+                    queuedFirst,
+                    jobName,
+                    "QUEUED",
+                    NOW
+                )
+            );
+            requestRepository.create(
+                request(
+                    runningOutstanding,
+                    jobName,
+                    "RUNNING",
+                    NOW.plusSeconds(30)
+                )
+            );
+            requestRepository.create(
+                request(
+                    runningWithoutAssignment,
+                    jobName,
+                    "RUNNING",
+                    NOW.plusSeconds(40)
+                )
+            );
+            requestRepository.create(
+                request(
+                    terminal,
+                    jobName,
+                    "SUCCEEDED",
+                    NOW.plusSeconds(50)
+                )
+            );
+
+            assignmentRepository.create(
+                runningOutstanding,
+                workerId,
+                NOW.plusSeconds(35)
+            );
+
+            requestQueueRestorer.restore();
+
+            assertEquals(
+                List.of(queuedFirst, queuedLater, runningOutstanding),
+                requestQueue.findByJobNames(List.of(jobName))
+                    .stream()
+                    .map(request -> request.requestId())
+                    .toList()
+            );
+        } finally {
+            requestQueue.removeById(queuedFirst);
+            requestQueue.removeById(queuedLater);
+            requestQueue.removeById(runningOutstanding);
+        }
     }
 }
