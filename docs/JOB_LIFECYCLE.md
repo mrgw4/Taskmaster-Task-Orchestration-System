@@ -216,8 +216,7 @@ stops retransmitting after successful acknowledgement.
 Outcomes for invalidated assignments are not accepted as authoritative, but the
 conductor still sends `ACKNOWLEDGED`.
 
-If multiple results arrive for the same still-valid assignment before delivery
-to the requester, the newest result replaces the previously stored result.
+If multiple results arrive for the same still-valid assignment before delivery to the requester, the newest result is discarded and the oldest result is retained. The conductor does not accept a new result for an assignment that has already been completed and acknowledged.
 Once delivered, later results for that assignment are discarded. Results from
 invalidated or superseded assignments are always discarded.
 

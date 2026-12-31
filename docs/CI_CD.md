@@ -39,8 +39,10 @@ Taskmaster maintains high automated testing and code quality standards across al
 The following requirements apply:
 
 - All required automated tests must pass.
-- Each component with measurable branch coverage must maintain at least **95% branch coverage**. This is a minimum threshold, not a target.
+- Each component's unit-test suite must maintain at least **95% branch coverage** where measurable. This is a minimum threshold, not a target.
+- Each component's integration-test suite must maintain at least **60% branch coverage** where measurable. This provides a meaningful baseline for integration coverage without requiring integration tests to duplicate the exhaustive branch testing performed by unit tests.
 - Coverage should be as close to 100% as reasonably achievable.
+- Unit-test and integration-test coverage must be measured and reported independently. Coverage from one suite must not compensate for insufficient coverage in another.
 - Coverage thresholds must be enforced during CI rather than reported only.
 - Coverage is evaluated independently for each component; aggregate repository coverage must not conceal insufficient coverage in an individual component.
 - New changes must maintain or improve existing coverage.
@@ -49,7 +51,7 @@ The following requirements apply:
 
 Coverage thresholds must be enforced independently of SonarQube's quality gates where necessary, ensuring that each component's minimum coverage requirements are reliably applied.
 
-Branch coverage is the primary coverage requirement. Statement, line and function coverage should also be reported where supported by the relevant tooling. 
+Branch coverage is the primary coverage requirement. Statement, line and function coverage should also be reported where supported by the relevant tooling.
 
 Exclusions from coverage measurement should be limited to code that genuinely cannot be meaningfully tested, such as generated code or certain framework and infrastructure boundaries. Exclusions must not be used to avoid testing application logic.
 

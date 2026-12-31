@@ -1,5 +1,6 @@
 plugins {
     id 'java'
+    id 'jacoco'
     id 'org.springframework.boot' version '4.2.1'
     id 'io.spring.dependency-management' version '1.1.7'
     id 'org.sonarqube' version '7.6.0.18749'
@@ -25,9 +26,14 @@ dependencyLocking {
 dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-web'
     implementation 'org.springframework.boot:spring-boot-starter-jdbc'
+    implementation 'org.flywaydb:flyway-core'
+    implementation 'org.flywaydb:flyway-database-postgresql'
+    implementation 'org.springframework.boot:spring-boot-flyway'
     runtimeOnly 'org.postgresql:postgresql'
 
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testImplementation 'org.testcontainers:testcontainers-postgresql'
+    testImplementation 'org.testcontainers:testcontainers-junit-jupiter'
 }
 
 tasks.named('bootJar') {
@@ -35,7 +41,49 @@ tasks.named('bootJar') {
 }
 
 tasks.named('test') {
-    useJUnitPlatform()
+    useJUnitPlatform {
+        excludeTags 'integration'
+    }
+}
+
+tasks.register('integrationTest', Test) {
+    dependsOn tasks.named('testClasses')
+    shouldRunAfter tasks.named('test')
+
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+
+    useJUnitPlatform {
+        includeTags 'integration'
+    }
+
+    outputs.upToDateWhen { false }
+}
+
+tasks.register('unitTestCoverage', JacocoReport) {
+    dependsOn tasks.named('test')
+
+    executionData(tasks.named('test').get())
+    sourceDirectories.from(sourceSets.main.allSource.srcDirs)
+    classDirectories.from(sourceSets.main.output)
+
+    reports {
+        xml.required = true
+        html.required = true
+    }
+}
+
+tasks.register('integrationTestCoverage', JacocoReport) {
+    dependsOn tasks.named('integrationTest')
+
+    executionData(tasks.named('integrationTest').get())
+    sourceDirectories.from(sourceSets.main.allSource.srcDirs)
+    classDirectories.from(sourceSets.main.output)
+
+    reports {
+        xml.required = true
+        html.required = true
+    }
 }
 
 sonar {
@@ -44,5 +92,7 @@ sonar {
         property "sonar.organization", "mrgw4"
         property "sonar.projectBaseDir", rootProject.projectDir.parentFile.absolutePath
         property "sonar.gradle.scanAll", "true"
+        property "sonar.coverage.jacoco.xmlReportPaths",
+            layout.buildDirectory.file("reports/jacoco/unitTestCoverage/unitTestCoverage.xml").get().asFile.absolutePath
     }
 }
