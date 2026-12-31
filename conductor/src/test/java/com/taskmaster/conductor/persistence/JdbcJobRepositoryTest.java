@@ -4,12 +4,12 @@ import java.util.List;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatchers;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -34,11 +34,13 @@ class JdbcJobRepositoryTest {
 
     @Test
     void findByNameReturnsEmptyWhenNoRowExists() {
-        when(jdbcTemplate.query(
-            anyString(),
-            any(RowMapper.class),
-            eq("missing_job")
-        )).thenReturn(List.of());
+        when(
+            jdbcTemplate.query(
+                anyString(),
+                ArgumentMatchers.<RowMapper<Job>>any(),
+                eq("missing_job")
+            )
+        ).thenReturn(List.of());
 
         Optional<Job> result = repository.findByName("missing_job");
 
@@ -52,10 +54,12 @@ class JdbcJobRepositoryTest {
             new Job("beta", "Beta")
         );
 
-        when(jdbcTemplate.query(
-            anyString(),
-            any(RowMapper.class)
-        )).thenReturn(expected);
+        when(
+            jdbcTemplate.query(
+                anyString(),
+                ArgumentMatchers.<RowMapper<Job>>any()
+            )
+        ).thenReturn(expected);
 
         List<Job> result = repository.findAll();
 
