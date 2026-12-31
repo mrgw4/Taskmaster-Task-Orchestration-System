@@ -2,6 +2,8 @@ package com.taskmaster.conductor.persistence;
 
 import java.time.Instant;
 
+import org.jspecify.annotations.Nullable;
+
 import tools.jackson.databind.JsonNode;
 
 public record Assignment(
@@ -10,8 +12,8 @@ public record Assignment(
     String workerId,
     String status,
     Instant assignedAt,
-    Instant finishedAt,
-    JsonNode resultPayload,
-    JsonNode failureInformation
+    @Nullable Instant finishedAt,
+    @Nullable JsonNode resultPayload,
+    @Nullable JsonNode failureInformation
 ) {
 }

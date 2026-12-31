@@ -4,6 +4,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
+import org.jspecify.annotations.Nullable;
+
 import tools.jackson.databind.JsonNode;
 
 public interface AssignmentRepository {
@@ -17,13 +19,13 @@ public interface AssignmentRepository {
 
     boolean recordSuccess(
         String assignmentId,
-        JsonNode resultPayload,
+        @Nullable JsonNode resultPayload,
         Instant finishedAt
     );
 
     boolean recordFailure(
         String assignmentId,
-        JsonNode failureInformation,
+        @Nullable JsonNode failureInformation,
         Instant finishedAt
     );
 

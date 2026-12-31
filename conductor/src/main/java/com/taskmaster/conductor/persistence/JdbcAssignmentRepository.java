@@ -10,6 +10,8 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
+import org.jspecify.annotations.Nullable;
+
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -196,7 +198,7 @@ public class JdbcAssignmentRepository implements AssignmentRepository {
     @Override
     public boolean recordSuccess(
         String assignmentId,
-        JsonNode resultPayload,
+        @Nullable JsonNode resultPayload,
         Instant finishedAt
     ) {
         int updated = jdbcTemplate.update(
@@ -212,7 +214,7 @@ public class JdbcAssignmentRepository implements AssignmentRepository {
     @Override
     public boolean recordFailure(
         String assignmentId,
-        JsonNode failureInformation,
+        @Nullable JsonNode failureInformation,
         Instant finishedAt
     ) {
         int updated = jdbcTemplate.update(
@@ -236,15 +238,15 @@ public class JdbcAssignmentRepository implements AssignmentRepository {
         return updated == 1;
     }
 
-    private static String toJson(JsonNode jsonNode) {
+    private static @Nullable String toJson(@Nullable JsonNode jsonNode) {
         return jsonNode == null ? null : JSON_MAPPER.writeValueAsString(jsonNode);
     }
 
-    private static JsonNode toJsonNode(String json) {
+    private static @Nullable JsonNode toJsonNode(@Nullable String json) {
         return json == null ? null : JSON_MAPPER.readTree(json);
     }
 
-    private static Instant toInstant(Timestamp timestamp) {
+    private static @Nullable Instant toInstant(@Nullable Timestamp timestamp) {
         return timestamp == null ? null : timestamp.toInstant();
     }
 }

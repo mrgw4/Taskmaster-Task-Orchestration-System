@@ -9,6 +9,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
+import org.jspecify.annotations.Nullable;
+
 @Repository
 public class JdbcWorkerRepository implements WorkerRepository {
     private static final String INSERT = """
@@ -119,11 +121,11 @@ public class JdbcWorkerRepository implements WorkerRepository {
         return updated == 1;
     }
 
-    private static Timestamp toTimestamp(Instant instant) {
+    private static @Nullable Timestamp toTimestamp(@Nullable Instant instant) {
         return instant == null ? null : Timestamp.from(instant);
     }
 
-    private static Instant toInstant(Timestamp timestamp) {
+    private static @Nullable Instant toInstant(@Nullable Timestamp timestamp) {
         return timestamp == null ? null : timestamp.toInstant();
     }
 }

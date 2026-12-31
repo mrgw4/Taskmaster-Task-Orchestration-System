@@ -1,7 +1,9 @@
 package com.taskmaster.conductor.persistence;
 
+import org.jspecify.annotations.Nullable;
+
 public record Job(
     String jobName,
-    String description
+    @Nullable String description
 ) {
 }

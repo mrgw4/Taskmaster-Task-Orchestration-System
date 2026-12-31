@@ -119,6 +119,7 @@ class WorkerTest {
         assertFalse(worker.equals(different));
     }
 
+    @SuppressWarnings("unlikely-arg-type")
     @Test
     void equalsReturnsFalseForNullOrDifferentType() {
         Worker worker = createWorker();

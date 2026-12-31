@@ -4,24 +4,26 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Objects;
 
+import org.jspecify.annotations.Nullable;
+
 public record Worker(String workerId,
-    byte[] activeKeyHash,
-    Instant activeKeyExpiry,
-    String name,
+    @Nullable byte[] activeKeyHash,
+    @Nullable Instant activeKeyExpiry,
+    @Nullable String name,
     Instant createdAt,
     Instant lastSeenAt,
-    Instant removedAt) {
+    @Nullable Instant removedAt) {
     public Worker {
         activeKeyHash = copy(activeKeyHash);
     }
 
     @Override
-    public byte[] activeKeyHash() {
+    public @Nullable byte[] activeKeyHash() {
         return copy(activeKeyHash);
     }
 
     @Override
-    public boolean equals(Object other) {
+    public boolean equals(@Nullable Object other) {
         if (this == other) {
             return true;
         }
@@ -54,7 +56,7 @@ public record Worker(String workerId,
             "]";
     }
 
-    private static byte[] copy(byte[] value) {
+    private static @Nullable byte[] copy(@Nullable byte[] value) {
         return value == null ? null : Arrays.copyOf(value, value.length);
     }
 }
