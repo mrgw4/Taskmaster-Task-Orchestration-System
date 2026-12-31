@@ -15,6 +15,13 @@ import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+/**
+ * PostgreSQL JDBC implementation of {@link AssignmentRepository}.
+ *
+ * <p>Assignment creation is transactional. The Request counter update and
+ * Assignment insert occur in the same transaction, so failed insertion rolls
+ * back the sequence increment.</p>
+ */
 @Repository
 public class JdbcAssignmentRepository implements AssignmentRepository {
     private static final String ALLOCATE_NUMBER = """
@@ -129,10 +136,18 @@ public class JdbcAssignmentRepository implements AssignmentRepository {
 
     private final JdbcTemplate jdbcTemplate;
 
+    /**
+     * Creates a repository using the supplied Spring JDBC template.
+     *
+     * @param jdbcTemplate (JdbcTemplate) configured PostgreSQL JDBC template
+     */
     public JdbcAssignmentRepository(JdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     @Transactional
     public Assignment create(String requestId, String workerId, Instant assignedAt) {
@@ -166,6 +181,9 @@ public class JdbcAssignmentRepository implements AssignmentRepository {
         );
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public Optional<Assignment> findById(String assignmentId) {
         List<Assignment> assignments = jdbcTemplate.query(
@@ -177,6 +195,9 @@ public class JdbcAssignmentRepository implements AssignmentRepository {
         return assignments.stream().findFirst();
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public List<Assignment> findAllByRequestId(String requestId) {
         return jdbcTemplate.query(
@@ -186,6 +207,9 @@ public class JdbcAssignmentRepository implements AssignmentRepository {
         );
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public List<Assignment> findAllByWorkerId(String workerId) {
         return jdbcTemplate.query(
@@ -195,6 +219,9 @@ public class JdbcAssignmentRepository implements AssignmentRepository {
         );
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public boolean recordSuccess(
         String assignmentId,
@@ -211,6 +238,9 @@ public class JdbcAssignmentRepository implements AssignmentRepository {
         return updated == 1;
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public boolean recordFailure(
         String assignmentId,
@@ -227,6 +257,9 @@ public class JdbcAssignmentRepository implements AssignmentRepository {
         return updated == 1;
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public boolean cancel(String assignmentId, Instant finishedAt) {
         int updated = jdbcTemplate.update(

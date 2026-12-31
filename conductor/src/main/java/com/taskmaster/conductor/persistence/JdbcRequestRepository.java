@@ -14,6 +14,12 @@ import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+/**
+ * PostgreSQL JDBC implementation of {@link RequestRepository}.
+ *
+ * <p>JSONB payloads are converted to and from Jackson JsonNode. Lifecycle
+ * updates replace the supplied fields explicitly, including null values.</p>
+ */
 @Repository
 public class JdbcRequestRepository implements RequestRepository {
     private static final String INSERT = """
@@ -144,10 +150,18 @@ public class JdbcRequestRepository implements RequestRepository {
 
     private final JdbcTemplate jdbcTemplate;
 
+    /**
+     * Creates a repository using the supplied Spring JDBC template.
+     *
+     * @param jdbcTemplate (JdbcTemplate) configured PostgreSQL JDBC template
+     */
     public JdbcRequestRepository(JdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public void create(Request request) {
         jdbcTemplate.update(
@@ -166,6 +180,9 @@ public class JdbcRequestRepository implements RequestRepository {
         );
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public Optional<Request> findById(String requestId) {
         List<Request> requests = jdbcTemplate.query(
@@ -177,16 +194,25 @@ public class JdbcRequestRepository implements RequestRepository {
         return requests.stream().findFirst();
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public List<Request> findQueuedInCreationOrder() {
         return jdbcTemplate.query(FIND_QUEUED, REQUEST_ROW_MAPPER);
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public List<Request> findActiveInCreationOrder() {
         return jdbcTemplate.query(FIND_ACTIVE, REQUEST_ROW_MAPPER);
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public List<Request> findRunningWithOutstandingAssignmentInCreationOrder() {
         return jdbcTemplate.query(
@@ -195,6 +221,9 @@ public class JdbcRequestRepository implements RequestRepository {
         );
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public boolean updateLifecycle(
         String requestId,
@@ -215,6 +244,9 @@ public class JdbcRequestRepository implements RequestRepository {
         return updated == 1;
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public boolean updateAuthoritativeAssignment(
         String requestId,

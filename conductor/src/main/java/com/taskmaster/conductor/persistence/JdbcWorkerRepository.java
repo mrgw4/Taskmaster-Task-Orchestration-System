@@ -11,6 +11,12 @@ import org.springframework.stereotype.Repository;
 
 import org.jspecify.annotations.Nullable;
 
+/**
+ * PostgreSQL JDBC implementation of {@link WorkerRepository}.
+ *
+ * <p>Key hashes and expiry values are persisted exactly as supplied. This
+ * repository never generates or hashes authentication keys.</p>
+ */
 @Repository
 public class JdbcWorkerRepository implements WorkerRepository {
     private static final String INSERT = """
@@ -75,10 +81,18 @@ public class JdbcWorkerRepository implements WorkerRepository {
 
     private final JdbcTemplate jdbcTemplate;
 
+    /**
+     * Creates a repository using the supplied Spring JDBC template.
+     *
+     * @param jdbcTemplate (JdbcTemplate) configured PostgreSQL JDBC template
+     */
     public JdbcWorkerRepository(JdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public void create(Worker worker) {
         jdbcTemplate.update(
@@ -93,6 +107,9 @@ public class JdbcWorkerRepository implements WorkerRepository {
         );
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public Optional<Worker> findById(String workerId) {
         List<Worker> workers = jdbcTemplate.query(FIND_BY_ID, WORKER_ROW_MAPPER, workerId);
@@ -100,6 +117,9 @@ public class JdbcWorkerRepository implements WorkerRepository {
         return workers.stream().findFirst();
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public boolean updateLastSeenAt(String workerId, Instant receiptTime) {
         int updated = jdbcTemplate.update(UPDATE_LAST_SEEN, Timestamp.from(receiptTime), workerId);
@@ -107,6 +127,9 @@ public class JdbcWorkerRepository implements WorkerRepository {
         return updated == 1;
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public boolean replaceActiveKey(String workerId, byte[] activeKeyHash, Instant activeKeyExpiry) {
         int updated = jdbcTemplate.update(REPLACE_ACTIVE_KEY, activeKeyHash, Timestamp.from(activeKeyExpiry), workerId);
@@ -114,6 +137,9 @@ public class JdbcWorkerRepository implements WorkerRepository {
         return updated == 1;
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public boolean remove(String workerId, Instant removedAt) {
         int updated = jdbcTemplate.update(REMOVE, Timestamp.from(removedAt), workerId);

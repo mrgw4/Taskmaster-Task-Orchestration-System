@@ -7,6 +7,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
+/**
+ * PostgreSQL JDBC implementation of {@link JobRepository}.
+ */
 @Repository
 public class JdbcJobRepository implements JobRepository {
     private static final String INSERT =
@@ -26,10 +29,18 @@ public class JdbcJobRepository implements JobRepository {
 
     private final JdbcTemplate jdbcTemplate;
 
+    /**
+     * Creates a repository using the supplied Spring JDBC template.
+     *
+     * @param jdbcTemplate (JdbcTemplate) configured PostgreSQL JDBC template
+     */
     public JdbcJobRepository(JdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public void create(Job job) {
         jdbcTemplate.update(
@@ -39,6 +50,9 @@ public class JdbcJobRepository implements JobRepository {
         );
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public Optional<Job> findByName(String jobName) {
         List<Job> jobs = jdbcTemplate.query(
@@ -50,6 +64,9 @@ public class JdbcJobRepository implements JobRepository {
         return jobs.stream().findFirst();
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public List<Job> findAll() {
         return jdbcTemplate.query(FIND_ALL, JOB_ROW_MAPPER);
